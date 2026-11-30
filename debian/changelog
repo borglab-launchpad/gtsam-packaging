@@ -1,10 +1,32 @@
-gtsam (4.3.0-0ubuntu14~78.gbpdf3fb4) UNRELEASED; urgency=medium
+gtsam (4.3.0-0ubuntu14~79.gbp8f24d2) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @8f24d259fbaeb257fe7f9444e77d1fef87b25dfd **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @df3fb4da515aaf53b2a06963d5d535594fdfbd2d **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Thu, 26 Nov 2026 01:40:32 +0000
+  [ inuex35 ]
+  * navigation: add non-holonomic constraint (NHC) factors
+
+  [ Claude ]
+  * navigation: address review on NHC factors
+
+  [ Frank Dellaert ]
+  * Document and enforce test-header sharing rule for timing benchmarks
+  * Make ILQRTracking and DDPTracking first-class manifold-generic trackers
+  * Wrap ILQRTracking and DDPTracking for manifolds in Python and update docs
+  * Add timing/timeILQRTracking.cpp benchmark comparing iLQR, factor-graph, QP, and DDP
+  * Unify ILQRTracking and DDPTracking on NonlinearFactorGraph and GaussianBayesNet
+  * Template tracking controls and fuse stage elimination in iLQR and DDP
+  * Separate tracking linearization, sequential elimination, and back-substitution
+  * Use Gaussian factor operations and shared rollout dynamics in planning
+  * Keep serial MPPI trajectory scoring inside planning and fix index conversions
+  * Gate PR and nightly CI on both code-quality checks
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Mon, 30 Nov 2026 00:00:54 +0000
 
 gtsam (4.3.0-0ubuntu14~77.gbp07ae42) resolute; urgency=medium
 
