@@ -1,3 +1,12 @@
+gtsam-no-tbb (4.3.0-0ubuntu16~89.gbpc38a81) resolute; urgency=medium
+
+  ** SNAPSHOT build @c38a81b3c50bd734fc306a19c16dfffd7c0912ee **
+
+  * updated changelog and patch files for snapshot 4.3.0-0ubuntu16~88.gbp8d660c
+  * modified changelog for distro noble
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Wed, 02 Dec 2026 01:52:17 +0000
+
 gtsam-no-tbb (4.3.0-0ubuntu16~88.gbp8d660c) noble; urgency=medium
 
   ** SNAPSHOT build @8d660cfce83e0916972d65cd5c70da90696cfcdb **
