@@ -1,10 +1,62 @@
-gtsam-no-tbb (4.3.0-0ubuntu16~87.gbpa05fdb) UNRELEASED; urgency=medium
+gtsam-no-tbb (4.3.0-0ubuntu16~88.gbp8d660c) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @8d660cfce83e0916972d65cd5c70da90696cfcdb **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @a05fdbf83ee0abbeff1d9c4840a61ada93257d1f **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Wed, 25 Nov 2026 07:25:13 +0000
+  [ inuex35 ]
+  * navigation: add non-holonomic constraint (NHC) factors
+
+  [ Claude ]
+  * navigation: address review on NHC factors
+
+  [ Oluwatodimu Afolayan ]
+  * Instantiate WNOA interpolator for AugmentedPoint.
+  * Implement tests for WNOA-AugmentedPoint integration. Add MATLAB helper to bypass wrapper limitations with std::set<StateData> constructor arguments.
+  * Draft range-only Wnoa example using AugmentedPoint.
+  * Extend WNOA interpolation utilities to AugmentedPoint.
+  * Enforce h = 1 in AugmentedPoint QCQP formulation
+  * Rerun squared range localization example to display cell outputs.
+
+  [ Rohan Bansal ]
+  * standardized across eqf
+  * Add Python tests for VioEqF and ABC filter wrappers
+
+  [ Frank Dellaert ]
+  * Fix pytest discovery for installed Conda packages
+  * Add structured MPPI proposals, weighting rules and tracking operations
+  * Calibrate MPPI proposals on separate seeds and evaluate the variants
+  * Simplify planning wrappers to follow standard GTSAM conventions
+  * Unify SamplingAlgorithm and PiecewiseLinearProposal hierarchies to simplify wrappers
+  * Negate GaussianProposal::logWeightOffsets to match importance-sampling sign
+  * Clip nominal controls and clarify 8s window in CartPoleMPPI.ipynb
+  * Recompute final DDPTracking backward pass at minimum damping and document clamping
+  * Fix clang-tidy narrowing and implicit widening warnings in planning
+  * Deduplicate planning test fixtures, add clarifying comments, and clang-format
+  * Fix clang-tidy analyzer and narrowing warnings in planning tests and CEM
+  * Fix CI clang-tidy float loop and static init errors and document CI/local parity
+  * Document and enforce test-header sharing rule for timing benchmarks
+  * Make ILQRTracking and DDPTracking first-class manifold-generic trackers
+  * Wrap ILQRTracking and DDPTracking for manifolds in Python and update docs
+  * Add timing/timeILQRTracking.cpp benchmark comparing iLQR, factor-graph, QP, and DDP
+  * Unify ILQRTracking and DDPTracking on NonlinearFactorGraph and GaussianBayesNet
+  * Template tracking controls and fuse stage elimination in iLQR and DDP
+  * Separate tracking linearization, sequential elimination, and back-substitution
+  * Use Gaussian factor operations and shared rollout dynamics in planning
+  * Keep serial MPPI trajectory scoring inside planning and fix index conversions
+  * Gate PR and nightly CI on both code-quality checks
+  * Fix portability and reuse WNOA interpolation in the example
+  * Wrap the generic WNOA interpolator for MATLAB
+  * Construct WNOA test fixtures on demand
+
+  [ Avinash Subramanian ]
+  * Propagate stereo pixel noise to the back-projected point
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Wed, 02 Dec 2026 01:51:41 +0000
 
 gtsam-no-tbb (4.3.0-0ubuntu16~86.gbp9ef6ff) resolute; urgency=medium
 
