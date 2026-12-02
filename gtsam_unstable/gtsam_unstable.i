@@ -36,6 +36,7 @@ class gtsam::GaussianFactorGraph;
 class gtsam::NonlinearFactorGraph;
 class gtsam::Ordering;
 class gtsam::Values;
+class gtsam::StateData;
 class gtsam::Key;
 class gtsam::VectorValues;
 class gtsam::KeyList;
@@ -468,6 +469,55 @@ virtual class ConcurrentBatchSmoother : gtsam::ConcurrentSmoother {
   gtsam::Values calculateEstimate() const;
 };
 
+// WNOA motion and interpolation factors for AugmentedPoint positions. The
+// interpolator for these positions is instantiated in gtsam_unstable.
+#include <gtsam/nonlinear/WnoaFactor.h>
+template <POSE>
+virtual class WnoaMotionFactor : gtsam::NoiseModelFactor {
+  WnoaMotionFactor(const gtsam::StateData& state_k,
+                   const gtsam::StateData& state_kp1,
+                   const gtsam::Vector& q_psd_diag);
+};
+
+typedef gtsam::WnoaMotionFactor<gtsam::AugmentedPoint<2>>
+    WnoaMotionFactorAugmentedPoint2;
+typedef gtsam::WnoaMotionFactor<gtsam::AugmentedPoint<3>>
+    WnoaMotionFactorAugmentedPoint3;
+
+#include <gtsam/nonlinear/WnoaInterpFactor.h>
+template <POSE>
+virtual class WnoaInterpFactor : gtsam::NoiseModelFactor {
+  WnoaInterpFactor(gtsam::NoiseModelFactor* inner_factor,
+                   const gtsam::StateDataSet estimated_states,
+                   const gtsam::StateDataSet interp_states,
+                   const gtsam::Vector q_psd_diag,
+                   const bool fixed_noise_model = false,
+                   const bool precomp_interp_mats = true);
+};
+
+typedef gtsam::WnoaInterpFactor<gtsam::AugmentedPoint<2>>
+    WnoaInterpFactorAugmentedPoint2;
+typedef gtsam::WnoaInterpFactor<gtsam::AugmentedPoint<3>>
+    WnoaInterpFactorAugmentedPoint3;
+
+// Graph interpolation helpers for AugmentedPoint positions, mirroring the Point
+// and Pose instantiations in gtsam/nonlinear/nonlinear_continuous_time.i. The
+// AugmentedPoint2/3 aliases are declared in AugmentedPoint.h.
+#include <gtsam/nonlinear/WnoaFactorGraph.h>
+template <POSE = {gtsam::AugmentedPoint2, gtsam::AugmentedPoint3}>
+gtsam::NonlinearFactorGraph interpolateFactorGraph(
+    const gtsam::NonlinearFactorGraph& graph,
+    const gtsam::StateDataSet& estimated_states,
+    const gtsam::StateDataSet& interp_states, gtsam::Vector q_psd_diag,
+    bool fixed_noise = false);
+
+template <POSE = {gtsam::AugmentedPoint2, gtsam::AugmentedPoint3}>
+gtsam::Values updateInterpValues(
+    const gtsam::NonlinearFactorGraph& interp_graph,
+    const gtsam::Values& values, const gtsam::StateDataSet& estim_states,
+    const gtsam::StateDataSet& interp_states,
+    const gtsam::Vector q_psd_diag);
+
 //*************************************************************************
 // slam
 //*************************************************************************
@@ -661,8 +711,8 @@ virtual class ProjectionFactorRollingShutter : gtsam::NoiseModelFactor {
 //*************************************************************************
 // navigation (EqVIO)
 //*************************************************************************
-#include <gtsam_unstable/navigation/EqVIOState.h>
-#include <gtsam_unstable/navigation/EqVIOFilter.h>
+#include <gtsam_unstable/navigation/VioEqFState.h>
+#include <gtsam_unstable/navigation/VioEqF.h>
 namespace eqvio {
 
 class IMUInput {
@@ -685,8 +735,8 @@ class State {
   gtsam::Vector3 gravityDir() const;
 };
 
-class EqVIOFilterParams {
-  EqVIOFilterParams();
+class VioEqFParams {
+  VioEqFParams();
   double initialPointDepth;
   double initialPointVariance;
   double outlierThresholdAbs;
@@ -702,11 +752,11 @@ class EqVIOFilterParams {
   gtsam::Matrix inputNoise;
 };
 
-class EqVIOFilter {
-  EqVIOFilter(const gtsam::eqvio::EqVIOFilterParams& params);
-  EqVIOFilter(const gtsam::eqvio::State& xi_ref, const gtsam::Matrix& Sigma,
-              const gtsam::KeyVector& landmarkKeys,
-              const gtsam::eqvio::EqVIOFilterParams& params);
+class VioEqF {
+  VioEqF(const gtsam::eqvio::VioEqFParams& params);
+  VioEqF(const gtsam::eqvio::State& xi_ref, const gtsam::Matrix& Sigma,
+         const gtsam::KeyVector& landmarkKeys,
+         const gtsam::eqvio::VioEqFParams& params);
   void initializeFromIMU(const gtsam::eqvio::IMUInput& imu);
   void predict(const gtsam::eqvio::IMUInput& imu, double dt);
   void update(const std::map<gtsam::Key, gtsam::Point2>& measurement,

@@ -8,9 +8,9 @@
 
 #pragma once
 
-#include <gtsam/base/Manifold.h>
 #include <gtsam/base/VectorSpace.h>
 #include <gtsam/planning/CandidateScoring.h>
+#include <gtsam/planning/PlanningDynamics.h>
 #include <gtsam/planning/SamplingAlgorithms.h>
 
 #include <cmath>
@@ -22,55 +22,17 @@
 
 namespace gtsam {
 
-/// A discrete dynamics function returning the next state for a state and
-/// control.
-template <class Step>
-struct DiscreteTransition {
-  Step step;
-  bool sendable;
-};
-
-/**
- * Mark a callable step(x,u) as an exact discrete transition.
- * Set sendable to false when the callable must run on the planning thread.
- */
-template <class Step>
-DiscreteTransition<Step> discreteTransition(Step step, bool sendable = true) {
-  return {std::move(step), sendable};
-}
-
 namespace internal {
 
-/// Vector fields used for parallel rollouts must be safe to evaluate
-/// concurrently.
-template <class Field>
-bool sendableDynamics(const Field&) {
-  return true;
-}
-
-/// A discrete model can request that all its predictions run on the caller.
-template <class Step>
-bool sendableDynamics(const DiscreteTransition<Step>& transition) {
-  return transition.sendable;
-}
-
-/// Integrate a tangent vector at the current state with one Euler retraction.
-template <class State, class Control, class Field>
-State nextState(const Field& field, const State& state, const Control& control,
-                double dt) {
-  const auto velocity = field(state, control);
-  if (static_cast<size_t>(velocity.size()) !=
-      traits<State>::GetDimension(state))
-    throw std::invalid_argument(
-        "Vector field returned the wrong tangent dimension.");
-  return traits<State>::Retract(state, dt * velocity);
-}
-
-/// Advance one step with the supplied state transition.
-template <class State, class Control, class Step>
-State nextState(const DiscreteTransition<Step>& model, const State& state,
-                const Control& control, double) {
-  return model.step(state, control);
+/// Dispatch includeIncumbent dynamically for SamplingAlgorithm subclasses and
+/// statically for custom duck-typed C++ rules.
+template <class Algorithm>
+bool algorithmIncludesIncumbent(const Algorithm& algorithm) {
+  if constexpr (std::is_base_of_v<SamplingAlgorithm, Algorithm>) {
+    return algorithm.includesIncumbent();
+  } else {
+    return Algorithm::includeIncumbent;
+  }
 }
 
 }  // namespace internal
@@ -131,6 +93,15 @@ class SamplingPlanner {
     return result;
   }
 
+  /// Roll out a feedback policy policy(k, x) from the measured initial state.
+  template <class Policy, class Dynamics>
+  Values rolloutPolicy(const Values& initial, const Policy& policy,
+                       const Dynamics& dynamics) const {
+    Values values = initial;
+    rolloutPolicyInPlace(values, policy, dynamics);
+    return values;
+  }
+
   /// Extract the nominal controls from initial in horizon order.
   Matrix nominalControls(const Values& initial) const {
     const Control first = initial.at<Control>(controlKeys_.front());
@@ -188,6 +159,32 @@ class SamplingPlanner {
   }
 
  private:
+  friend class MPPITracking;
+
+  /// Realize one proposal candidate, recording controls produced by feedback.
+  template <class Batch, class Dynamics>
+  void rolloutCandidateInPlace(Values& values, Batch& batch, Eigen::Index j,
+                               const Dynamics& dynamics) const {
+    const Eigen::Index horizon = controlKeys_.size();
+    auto candidate = controlTrajectory(batch.controls, j, horizon);
+    if constexpr (std::is_invocable_v<const Batch&, Eigen::Index, size_t,
+                                      const State&>) {
+      rolloutPolicyInPlace(
+          values,
+          [&](size_t k, const State& x) {
+            const Control control = std::as_const(batch)(j, k, x);
+            if (control.size() != batch.controls.rows())
+              throw std::invalid_argument(
+                  "Feedback returned the wrong control dimension.");
+            candidate.col(k) = control;
+            return control;
+          },
+          dynamics);
+    } else {
+      rolloutControlsInPlace(values, candidate, dynamics);
+    }
+  }
+
   /// Whether a matrix row count describes a control of this planner.
   static bool validControlDimension(Eigen::Index rows) {
     return rows > 0 && (ControlDim == Eigen::Dynamic || rows == ControlDim);
@@ -219,6 +216,17 @@ class SamplingPlanner {
   Vector score(const Costs& costs, const Values& initial,
                const Matrix& controls, const Dynamics& dynamics,
                bool parallelScoring) const {
+    return scoreRollouts(costs, initial, controls,
+                         internal::sendableDynamics(dynamics), parallelScoring,
+                         [&](size_t, auto& states, const auto& candidate) {
+                           rolloutStates(states, candidate, dynamics);
+                         });
+  }
+
+  template <class Rollout>
+  Vector scoreRollouts(const Costs& costs, const Values& initial,
+                       const Matrix& controls, bool sendableDynamics,
+                       bool parallelScoring, const Rollout& rollout) const {
     const Eigen::Index horizon = controlKeys_.size();
     if (!validControlDimension(controls.rows()) || controls.cols() % horizon)
       throw std::invalid_argument(
@@ -232,17 +240,16 @@ class SamplingPlanner {
                            initial.at<State>(stateKeys_.front())),
         costs.needsValues() ? initial : Values{}};
     return internal::scoreCandidates(
-        controls.cols() / horizon, start, internal::sendableDynamics(dynamics),
-        parallelScoring,
+        controls.cols() / horizon, start, sendableDynamics, parallelScoring,
         [&](size_t i, Trajectory& trajectory) {
-          const auto candidate = controls.middleCols(i * horizon, horizon);
-          rolloutStates(trajectory.states, candidate, dynamics);
+          const auto candidate = controlTrajectory(controls, i, horizon);
+          rollout(i, trajectory.states, candidate);
           if (costs.needsValues())
             writeRollout(trajectory.values, trajectory.states, candidate);
         },
         [&](size_t i, const Trajectory& trajectory) {
           return costs.error(trajectory.states,
-                             controls.middleCols(i * horizon, horizon),
+                             controlTrajectory(controls, i, horizon),
                              trajectory.values);
         });
   }
@@ -257,14 +264,59 @@ class SamplingPlanner {
         search.mean.cols() != static_cast<Eigen::Index>(controlKeys_.size()))
       throw std::invalid_argument(
           "Search state must match the planner horizon.");
-    auto batch =
-        proposal.sample(search, initial, dt_, algorithm.includeIncumbent);
-    if (batch.controls.rows() != search.mean.rows() || !batch.controls.cols())
+    auto batch = proposal.sample(
+        search, initial, dt_, internal::algorithmIncludesIncumbent(algorithm));
+    if (batch.controls.rows() != search.mean.rows() || !batch.controls.cols() ||
+        batch.controls.cols() % controlKeys_.size())
       throw std::invalid_argument(
           "Incompatible proposal batch for this nominal plan.");
-    const Vector errors =
-        score(costs, initial, batch.controls, dynamics, parallelScoring);
+    Vector errors;
+    if constexpr (std::is_invocable_v<const decltype(batch)&, Eigen::Index,
+                                      size_t, const State&>) {
+      errors = scoreRollouts(
+          costs, initial, batch.controls, internal::sendableDynamics(dynamics),
+          parallelScoring, [&](size_t j, auto& states, const auto&) {
+            const size_t horizon = controlKeys_.size();
+            auto candidate = controlTrajectory(batch.controls, j, horizon);
+            for (size_t k = 0; k < horizon; ++k) {
+              const Control u = std::as_const(batch)(j, k, states[k]);
+              if (u.size() != batch.controls.rows())
+                throw std::invalid_argument(
+                    "Feedback returned the wrong control dimension.");
+              candidate.col(k) = u;
+              states[k + 1] = internal::nextState(dynamics, states[k], u, dt_);
+            }
+          });
+    } else {
+      errors = score(costs, initial, batch.controls, dynamics, parallelScoring);
+    }
     algorithm.apply(proposal, search, batch, errors);
+  }
+
+  template <class Dynamics>
+  void rolloutControlsInPlace(Values& values,
+                              const Eigen::Ref<const Matrix>& controls,
+                              const Dynamics& dynamics) const {
+    if (!validControlDimension(controls.rows()) ||
+        controls.cols() != static_cast<Eigen::Index>(controlKeys_.size()))
+      throw std::invalid_argument(
+          "Expected one control column per planning step.");
+    rolloutPolicyInPlace(
+        values,
+        [&](size_t k, const State&) -> Control { return controls.col(k); },
+        dynamics);
+  }
+
+  template <class Policy, class Dynamics>
+  void rolloutPolicyInPlace(Values& values, const Policy& policy,
+                            const Dynamics& dynamics) const {
+    State state = values.at<State>(stateKeys_.front());
+    for (size_t k = 0; k < controlKeys_.size(); ++k) {
+      const Control control = policy(k, state);
+      state = internal::nextState(dynamics, state, control, dt_);
+      values.insert_or_assign(controlKeys_[k], control);
+      values.insert_or_assign(stateKeys_[k + 1], state);
+    }
   }
 
   KeyVector stateKeys_;
