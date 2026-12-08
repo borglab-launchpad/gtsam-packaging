@@ -1,3 +1,11 @@
+gtsam-no-tbb (4.3.0-0ubuntu16~93.gbp2c4028) UNRELEASED; urgency=medium
+
+  ** SNAPSHOT build @2c4028579ef38fd9f1d65ac6cbf2f36667a4a332 **
+
+  * modified changelog for distro resolute
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Tue, 08 Dec 2026 15:03:41 +0000
+
 gtsam-no-tbb (4.3.0-0ubuntu16~92.gbp8aecdc) resolute; urgency=medium
 
   ** SNAPSHOT build @8aecdc22e23447d23987498c2dd5b1289bdac2bc **
