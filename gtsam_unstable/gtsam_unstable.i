@@ -36,6 +36,7 @@ class gtsam::GaussianFactorGraph;
 class gtsam::NonlinearFactorGraph;
 class gtsam::Ordering;
 class gtsam::Values;
+class gtsam::StateData;
 class gtsam::Key;
 class gtsam::VectorValues;
 class gtsam::KeyList;
@@ -468,6 +469,55 @@ virtual class ConcurrentBatchSmoother : gtsam::ConcurrentSmoother {
   gtsam::Values calculateEstimate() const;
 };
 
+// WNOA motion and interpolation factors for AugmentedPoint positions. The
+// interpolator for these positions is instantiated in gtsam_unstable.
+#include <gtsam/nonlinear/WnoaFactor.h>
+template <POSE>
+virtual class WnoaMotionFactor : gtsam::NoiseModelFactor {
+  WnoaMotionFactor(const gtsam::StateData& state_k,
+                   const gtsam::StateData& state_kp1,
+                   const gtsam::Vector& q_psd_diag);
+};
+
+typedef gtsam::WnoaMotionFactor<gtsam::AugmentedPoint<2>>
+    WnoaMotionFactorAugmentedPoint2;
+typedef gtsam::WnoaMotionFactor<gtsam::AugmentedPoint<3>>
+    WnoaMotionFactorAugmentedPoint3;
+
+#include <gtsam/nonlinear/WnoaInterpFactor.h>
+template <POSE>
+virtual class WnoaInterpFactor : gtsam::NoiseModelFactor {
+  WnoaInterpFactor(gtsam::NoiseModelFactor* inner_factor,
+                   const gtsam::StateDataSet estimated_states,
+                   const gtsam::StateDataSet interp_states,
+                   const gtsam::Vector q_psd_diag,
+                   const bool fixed_noise_model = false,
+                   const bool precomp_interp_mats = true);
+};
+
+typedef gtsam::WnoaInterpFactor<gtsam::AugmentedPoint<2>>
+    WnoaInterpFactorAugmentedPoint2;
+typedef gtsam::WnoaInterpFactor<gtsam::AugmentedPoint<3>>
+    WnoaInterpFactorAugmentedPoint3;
+
+// Graph interpolation helpers for AugmentedPoint positions, mirroring the Point
+// and Pose instantiations in gtsam/nonlinear/nonlinear_continuous_time.i. The
+// AugmentedPoint2/3 aliases are declared in AugmentedPoint.h.
+#include <gtsam/nonlinear/WnoaFactorGraph.h>
+template <POSE = {gtsam::AugmentedPoint2, gtsam::AugmentedPoint3}>
+gtsam::NonlinearFactorGraph interpolateFactorGraph(
+    const gtsam::NonlinearFactorGraph& graph,
+    const gtsam::StateDataSet& estimated_states,
+    const gtsam::StateDataSet& interp_states, gtsam::Vector q_psd_diag,
+    bool fixed_noise = false);
+
+template <POSE = {gtsam::AugmentedPoint2, gtsam::AugmentedPoint3}>
+gtsam::Values updateInterpValues(
+    const gtsam::NonlinearFactorGraph& interp_graph,
+    const gtsam::Values& values, const gtsam::StateDataSet& estim_states,
+    const gtsam::StateDataSet& interp_states,
+    const gtsam::Vector q_psd_diag);
+
 //*************************************************************************
 // slam
 //*************************************************************************
@@ -720,6 +770,109 @@ class VioEqF {
 };
 
 }  // namespace eqvio
+
+//*************************************************************************
+// navigation (Galilean EqF, GNSS with unknown delay)
+//*************************************************************************
+#include <gtsam_unstable/navigation/Gal3GnssEqF.h>
+namespace galilean {
+
+class IMUInput {
+  IMUInput();
+  IMUInput(const gtsam::Vector3& gyr_, const gtsam::Vector3& acc_,
+           double stamp_ = -1.0);
+  double stamp;
+  gtsam::Vector3 gyr;
+  gtsam::Vector3 acc;
+  gtsam::Vector10 extended() const;
+};
+
+class GnssMeasurement {
+  GnssMeasurement();
+  GnssMeasurement(const gtsam::Point3& position_,
+                  const gtsam::Matrix3& covariance_, double stamp_ = -1.0);
+  double stamp;
+  gtsam::Point3 position;
+  gtsam::Matrix3 covariance;
+};
+
+gtsam::Vector10 EarthInput(const gtsam::Vector3& gravity,
+                           const gtsam::Vector3& earthRate);
+
+class UpsilonBuffer {
+  UpsilonBuffer(double window = 0.6);
+  void push(const gtsam::Vector10& wTilde, double dt);
+  gtsam::Gal3 at(double delta) const;
+  double span() const;
+  bool empty() const;
+  size_t size() const;
+  double window() const;
+};
+
+class GalileanFilterParams {
+  GalileanFilterParams();
+  gtsam::Vector3 gravity;
+  gtsam::Vector3 earthRate;
+  gtsam::Point3 antennaLever;
+  double bufferWindow;
+  double initialDelay;
+  double initialAttitudeSigma;
+  double initialVelocitySigma;
+  double initialPositionSigma;
+  double initialDelaySigma;
+  double initialGyroBiasSigma;
+  double initialAccelBiasSigma;
+  double initialVirtualBiasSigma;
+  double gyroNoiseDensity;
+  double accelNoiseDensity;
+  double gyroBiasRandomWalk;
+  double accelBiasRandomWalk;
+  double virtualInputNoise;
+  double virtualBiasRandomWalk;
+  double attitudeProcessVariance;
+  double velocityProcessVariance;
+  double positionProcessVariance;
+  double delayProcessVariance;
+  bool resetStep;
+  double gnssOutlierThreshold;
+  int gnssGateWarmup;
+  int gnssMaxConsecutiveRejections;
+  gtsam::galilean::Matrix20 inputNoise() const;
+  gtsam::galilean::Matrix20 stateProcessNoise() const;
+  gtsam::galilean::Matrix20 initialCovariance() const;
+};
+
+class GalileanFilter {
+  GalileanFilter(const gtsam::galilean::GalileanFilterParams& params);
+  GalileanFilter(const gtsam::galilean::GalileanFilterParams& params,
+                 const gtsam::Gal3& navState, double delay,
+                 const gtsam::Vector10& bias,
+                 const gtsam::galilean::Matrix20& P0);
+  void initializeFromIMU(const gtsam::galilean::IMUInput& imu);
+  void initialize(const gtsam::Gal3& navState, const gtsam::Vector10& bias);
+  void predict(const gtsam::galilean::IMUInput& imu, double dt);
+  bool update(const gtsam::galilean::GnssMeasurement& measurement);
+
+  bool isInitialized() const;
+  gtsam::Gal3 navState() const;
+  gtsam::Gal3 delayedNavState() const;
+  gtsam::Rot3 attitude() const;
+  gtsam::Vector3 velocity() const;
+  gtsam::Point3 position() const;
+  double delay() const;
+  double delaySigma() const;
+  gtsam::Vector3 gyroBias() const;
+  gtsam::Vector3 accelBias() const;
+  double lastNis() const;
+  int acceptedUpdates() const;
+  int consecutiveRejections() const;
+  const gtsam::galilean::Matrix20& errorCovariance() const;
+  gtsam::Gal3 Gamma(double delta) const;
+  gtsam::galilean::Matrix3x20 measurementMatrixC() const;
+  const gtsam::galilean::UpsilonBuffer& buffer() const;
+};
+
+}  // namespace galilean
 
 #include <gtsam_unstable/slam/LocalOrientedPlane3Factor.h>
 
