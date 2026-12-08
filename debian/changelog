@@ -1,10 +1,53 @@
-gtsam (4.3.0-0ubuntu14~81.gbp062a94) UNRELEASED; urgency=medium
+gtsam (4.3.0-0ubuntu14~82.gbp95c692) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @95c692d99f852630290ed228505002c6d0cb6639 **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @062a944b6a891401c2d65b7d1b526a1696412816 **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Mon, 30 Nov 2026 00:03:08 +0000
+  [ Moses Adewolu ]
+  * galilean filter implemented
+  * galilean-filter-changes
+  * Galilean Equivariant Filter Finished Implementation
+  * Rename Galilean filter to Gal3GnssEqF, fix typo, format, move example
+  * gal3-review-changes.patch
+  * Address review: Upsilon extrapolation, nonfinite input, Clang fix; add Python wrapper, tests and example notebook
+
+  [ Rohan Bansal ]
+  * standardized across eqf
+
+  [ Oluwatodimu Afolayan ]
+  * Instantiate WNOA interpolator for AugmentedPoint.
+  * Implement tests for WNOA-AugmentedPoint integration. Add MATLAB helper to bypass wrapper limitations with std::set<StateData> constructor arguments.
+  * Draft range-only Wnoa example using AugmentedPoint.
+  * Extend WNOA interpolation utilities to AugmentedPoint.
+  * Enforce h = 1 in AugmentedPoint QCQP formulation
+  * Rerun squared range localization example to display cell outputs.
+
+  [ Frank Dellaert ]
+  * Fix portability and reuse WNOA interpolation in the example
+  * Wrap the generic WNOA interpolator for MATLAB
+  * Construct WNOA test fixtures on demand
+  * Ignore nonfinite IMU samples during Galilean filter initialization
+  * Test joint recovery of GNSS delay and constant IMU biases
+  * Skip the noisy Galilean bias-and-delay regression on Windows
+
+  [ Avinash Subramanian ]
+  * Propagate stereo pixel noise to the back-projected point
+
+  [ PeterC ]
+  * [BUGFIX] Correct the pose Jacobians in EssentialMatrixConstraint
+
+  [ PC ]
+  * Apply suggestions for efficiency (pose2 jacobians computation)
+
+  [ Moses ]
+  * Fix clang-tidy narrowing and static-initialization errors
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Tue, 08 Dec 2026 15:01:13 +0000
 
 gtsam (4.3.0-0ubuntu14~80.gbp644de8) resolute; urgency=medium
 
