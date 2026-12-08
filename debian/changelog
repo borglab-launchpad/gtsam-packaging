@@ -1,10 +1,39 @@
-gtsam-no-tbb (4.3.0-0ubuntu16~90.gbpbaf42f) UNRELEASED; urgency=medium
+gtsam-no-tbb (4.3.0-0ubuntu16~91.gbpbed94a) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @bed94a91f5499da38c105c25def9afe4a7397d53 **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @baf42fe0f00617116c740bf3c1f2279479831867 **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Wed, 02 Dec 2026 01:53:47 +0000
+  [ Moses Adewolu ]
+  * galilean filter implemented
+  * galilean-filter-changes
+  * Galilean Equivariant Filter Finished Implementation
+  * Rename Galilean filter to Gal3GnssEqF, fix typo, format, move example
+  * gal3-review-changes.patch
+  * Address review: Upsilon extrapolation, nonfinite input, Clang fix; add Python wrapper, tests and example notebook
+
+  [ Rohan Bansal ]
+  * standardized across eqf
+
+  [ PeterC ]
+  * [BUGFIX] Correct the pose Jacobians in EssentialMatrixConstraint
+
+  [ PC ]
+  * Apply suggestions for efficiency (pose2 jacobians computation)
+
+  [ Frank Dellaert ]
+  * Ignore nonfinite IMU samples during Galilean filter initialization
+  * Test joint recovery of GNSS delay and constant IMU biases
+  * Skip the noisy Galilean bias-and-delay regression on Windows
+
+  [ Moses ]
+  * Fix clang-tidy narrowing and static-initialization errors
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Tue, 08 Dec 2026 15:01:13 +0000
 
 gtsam-no-tbb (4.3.0-0ubuntu16~89.gbpc38a81) resolute; urgency=medium
 
