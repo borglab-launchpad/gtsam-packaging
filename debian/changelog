@@ -1,10 +1,88 @@
-gtsam-no-tbb (4.3.0-0ubuntu16~93.gbp2c4028) UNRELEASED; urgency=medium
+gtsam-no-tbb (4.3.0-0ubuntu16~94.gbpca2e2f) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @ca2e2f6873b9ecc31b06ad0095ef4203aa30ab78 **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @2c4028579ef38fd9f1d65ac6cbf2f36667a4a332 **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Tue, 08 Dec 2026 15:03:41 +0000
+  [ Arihant Lunawat ]
+  * TG-EqF, TFG-InEKF, and MEKF implementations for the biased INS
+  * Refactor filter initialization to use perturbed initial estimates
+  * Refactor covariance handling in filter examples to use PhysicalStateCovariance
+  * Add depth update functionality to TG-EqF, TFG-InEKF, and MEKF.
+  * Fix depth update test
+  * Add reset step option for TG-EqF in RunOptions and ScenarioAdapter
+  * Reset base EqF fixes to upstream
+  * Refactor gtsam::tgeqf namespace and update Jacobian methods
+  * Fix parameter signature
+  * Add retract and localCoordinates methods to State and TGElement classes
+  * Add Lift and InputOrbit classes for tgeqf namespace
+  * Use Cstar for DVL and Virtual Vel bias updates
+  * Add numerical derivative tests and enhance reset step functionality in TGEqF
+  * Change the origin chart to use the logarithmic coordinates on SE2(3) and additive on the biases.
+  * Update regression test thresholds for biased IMU with position aiding
+  * Refactor and clarify comments across various files in the tg_eqf module
+  * Enhance TGEqF propagation with 4-term truncation and add integration timing tests
+  * Fix formatting
+  * Refactor TGEqF input noise covariance methods and enhance PositionMeasurement with predictAtOrigin
+  * Refactor TGEqF and State classes for improved clarity and functionality
+  * Refactor Jacobian calculations and improve documentation in EqF and Group classes
+  * feat: add direct depth update model and associated tests
+  * update default horizontal variance and change virtual bias anchoring
+  * update types and improve clarity in TGEqF and related classes
+  * set the initial bias with only random init draw
+  * Refactor MEKF and TFG InEKF examples and tests to use frame-agnostic gravity vector
+  * Add filter-only process noise for gyro and accel biases in TG-EqF
+  * Add scripts and examples for SamoaSurvey waypoint extraction and filtering
+  * Refactor TGEqF constructors and update ScenarioAdapter filter initialization
+  * Refactor IMU noise structure to use Eigen::Vector3d for per-axis noise parameters and update related calculations across the codebase
+  * Remove filter-only process noise parameters for gyro and accel biases in TGEqF and update related code in ScenarioHarness and TGEqFScenarioExample
+  * Add covariance format option to scenario adapters and update CSV header logging
+  * Update default covariance logging behavior in RunOptions and improve error handling for unrecognized arguments
+  * Enhance waypoint extraction script and add attitude handling
+  * Add group action type and manifold definition to TGSymmetry
+  * Add DVL output matrix configuration and update handling in TGEqF
+  * Enhance README with detailed descriptions of biased-INS filters and their directory structure
+  * fix build issue
+  * Simpify group definition for tg-eqf
+  * simplify files
+  * Refactor TGGeometry and related tests for clarity and consistency
+  * replace eigen:: with named types
+  * expose full pose and biases
+  * Cleanup TFG-InEKF and MEKF dirs
+  * Export TG-EqF out-of-line API for Windows shared builds
+  * Export TFG-InEKF and MEKF out-of-line API
+  * MEKF: rotate accelerometer noise into the navigation frame
+  * MEKF: transport covariance through the attitude reset
+  * TFG-InEKF: transport covariance through the update reset
+  * TFG-InEKF: use the exact discrete-step transition Jacobian
+  * Combine per-scenario examples into one executable per filter
+  * Cite Potokar et al. for the depth pseudo-measurement
+  * Move the scenario examples and harness to gtsam_unstable/examples
+  * Move TG-EqF, TFG-InEKF and MEKF into gtsam_unstable/navigation
+  * Test the covariance reset on every measurement update
+  * Revert branch-local changes to the top-level README and .gitignore
+  * Add GTSAM file headers to the filter sources
+  * Use GTSAM naming in TFG-InEKF and MEKF
+  * Add direct depth updates to TFG-InEKF and MEKF
+  * Use one depth measurement model across the filter comparison
+  * Rename C_matrix and T_matrix to navigationMatrix
+  * Add Python unit tests for the TG-EqF wrapper
+  * Remove the SamoaSurvey scenario and its waypoint data
+  * Fix the Windows build and clang-tidy static initializers
+  * Check the depth covariance reset through the scalar update
+  * Express the initial covariance in each filter's own chart
+
+  [ sohailshk ]
+  * Wrap Cal3Bundler calibrate and uncalibrate, and vector for distorted calibrations
+
+  [ Frank Dellaert ]
+  * Evaluate the adjoint product in the TwoFrameGroup test
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Wed, 09 Dec 2026 21:42:26 +0000
 
 gtsam-no-tbb (4.3.0-0ubuntu16~92.gbp8aecdc) resolute; urgency=medium
 
