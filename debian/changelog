@@ -1,10 +1,26 @@
-gtsam-no-tbb (4.3.0-0ubuntu16~96.gbp5af164) UNRELEASED; urgency=medium
+gtsam-no-tbb (4.3.0-0ubuntu16~97.gbp2188bf) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @2188bf07b7684b6872c94ad8e9b00e8fa0425f92 **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @5af164539a0f6241c6095876e82046e1d065f9a2 **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Wed, 09 Dec 2026 21:44:53 +0000
+  [ Frank Dellaert ]
+  * Apply the shared pivot safeguard to dense CUDA Cholesky solves
+  * Guard CUDA SFM damping after a rejected trial
+  * Experiment with unsafe borrowed Values in CustomFactor callbacks
+  * Properly document
+
+  [ leolrg ]
+  * Stop CUDA SFM retries when fixed damping cannot increase
+
+  [ dellaert ]
+  * Update pixi lockfile
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Thu, 10 Dec 2026 02:37:20 +0000
 
 gtsam-no-tbb (4.3.0-0ubuntu16~95.gbp7cccbd) resolute; urgency=medium
 
