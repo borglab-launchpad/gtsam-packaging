@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Borglab Builder <borglab.launchpad@gmail.com>
-Date: Dec, 10 2026 02:37:22 +0000
+Date: Dec, 10 2026 05:13:54 +0000
 Subject: [PATCH] <short summary of the patch>
 
 TODO: Put a short summary on the line above and replace this paragraph
@@ -5540,7 +5540,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  }
  
  /* ************************************************************************* */
-@@ -728,137 +251,226 @@ Vector ActiveSetSolver::objectiveGradien
+@@ -728,137 +251,235 @@ Vector ActiveSetSolver::objectiveGradien
        gradient += factor->gradient(key, values);
      }
    }
@@ -5639,14 +5639,6 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -      if (lambda > largestMultiplier) {
 -        leavingRow = static_cast<int>(row);
 -        largestMultiplier = lambda;
--      }
--    }
--    next.values = candidateValues;
--    if (leavingRow < 0) {
--      next.converged = true;
--    } else {
--      next.activeInequalityRows[leavingRow] = false;
--    }
 +  // Both backends recover multipliers for the original objective and use the
 +  // same proximal fallback, release rule, and original-QP certificates.
 +  // One candidate owns its original gradient; reuse never crosses iterations.
@@ -5654,8 +5646,8 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  if (!recoverMultipliers(state, candidate, workspace, &next.duals,
 +                          &originalGradient)) {
 +    next.values = candidate;
-     return next;
-   }
++    return next;
++  }
 +  next.values = candidate;
 +  const int leavingRow =
 +      leavingInequality(constraints_.inequalities, state.activeInequalityRows,
@@ -5667,7 +5659,23 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +                     originalQpKktSatisfied(
 +                         candidate, state.activeInequalityRows, next.duals,
 +                         originalGradient.size() == 0 ? nullptr : &originalGradient);
-+  }
++    if (!next.converged && workspace->sparse) {
++      auto refined = workspace->sparse->refineUnconstrainedMinimum(
++          candidate, state.activeInequalityRows);
++      if (refined && originalQpKktSatisfied(
++                         *refined, state.activeInequalityRows, next.duals)) {
++        next.values = std::move(*refined);
++        next.converged = true;
+       }
+     }
+-    next.values = candidateValues;
+-    if (leavingRow < 0) {
+-      next.converged = true;
+-    } else {
+-      next.activeInequalityRows[leavingRow] = false;
+-    }
+-    return next;
+   }
 +  return next;
 +}
 +
@@ -5866,7 +5874,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  }
  
  /* ************************************************************************* */
-@@ -900,13 +512,15 @@ ActiveSetSolver::State ActiveSetSolver::
+@@ -900,13 +521,15 @@ ActiveSetSolver::State ActiveSetSolver::
  /* ************************************************************************* */
  std::pair<Values, ActiveSetSolver::State> ActiveSetSolver::optimizeWithState(
      const Values& initialValues) const {
@@ -5884,7 +5892,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  }
  
  /* ************************************************************************* */
-@@ -917,94 +531,162 @@ Values ActiveSetSolver::optimize(const V
+@@ -917,94 +540,162 @@ Values ActiveSetSolver::optimize(const V
  /* ************************************************************************* */
  std::pair<Values, ActiveSetSolver::State> ActiveSetSolver::optimizeWithState()
      const {
@@ -50568,7 +50576,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}  // namespace gtsam::internal
 --- /dev/null
 +++ gtsam-4.3.0/gtsam/constrained/internal/DenseQpSolver.cpp
-@@ -0,0 +1,759 @@
+@@ -0,0 +1,760 @@
 +/* ----------------------------------------------------------------------------
 + * GTSAM Copyright 2010, Georgia Tech Research Corporation,
 + * Atlanta, Georgia 30332-0415
@@ -50637,7 +50645,8 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  Matrix objective;
 +  bool objectiveReady = false, invertible = false, workingReady = false;
 +  Eigen::ColPivHouseholderQR<Matrix> objectiveQr;
-+  Eigen::PermutationMatrix<Eigen::Dynamic, Eigen::Dynamic> objectivePermutation;
++  // Match the QR index type: Eigen 5 uses lapack_int, 64-bit with MKL ILP64.
++  Eigen::ColPivHouseholderQR<Matrix>::PermutationType objectivePermutation;
 +  bool nativeCholesky = false;
 +  Matrix objectiveR, workingNormals, workingL;
 +  Vector workingD, workingMultipliers;
@@ -52431,7 +52440,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}  // namespace gtsam
 --- /dev/null
 +++ gtsam-4.3.0/gtsam/constrained/internal/SparseQpSolver.cpp
-@@ -0,0 +1,193 @@
+@@ -0,0 +1,246 @@
 +/* ----------------------------------------------------------------------------
 + * GTSAM Copyright 2010, Georgia Tech Research Corporation,
 + * Atlanta, Georgia 30332-0415
@@ -52460,6 +52469,35 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +
 +namespace gtsam {
 +namespace internal {
++namespace {
++
++// TwoSum recovers the rounding error of each addition, and FMA recovers
++// that of each product, even where long double has double precision.
++Vector compensatedResidual(const JacobianFactor& factor,
++                           const VectorValues& values) {
++  Vector residual = -factor.getb();
++  Vector error = Vector::Zero(residual.size());
++  for (auto key = factor.begin(); key != factor.end(); ++key) {
++    const auto block = factor.getA(key);
++    const Vector& value = values.at(*key);
++    for (Eigen::Index col = 0; col < block.cols(); ++col) {
++      for (Eigen::Index row = 0; row < block.rows(); ++row) {
++        const double product = block(row, col) * value[col];
++        const double productError =
++            std::fma(block(row, col), value[col], -product);
++        const double sum = residual[row] + product;
++        const double part = sum - residual[row];
++        const double sumError =
++            (residual[row] - (sum - part)) + (product - part);
++        error[row] += productError + sumError;
++        residual[row] = sum;
++      }
++    }
++  }
++  return residual + error;
++}
++
++}  // namespace
 +
 +struct SparseQpSolver::Impl {
 +  const SparseQpData data;
@@ -52623,11 +52661,35 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  return impl_->solve(active, center);
 +}
 +
++std::optional<VectorValues> SparseQpSolver::refineUnconstrainedMinimum(
++    const VectorValues& candidate, const std::vector<bool>& active) const {
++  const auto& data = impl_->data;
++  if (data.regularization != 0 || !data.equalities.empty() ||
++      std::find(active.begin(), active.end(), true) != active.end())
++    return std::nullopt;
++
++  // The tree stores R. Factoring the residual equations applies Q^T directly to
++  // their small right-hand side, preserving information that A^T r can lose.
++  GaussianFactorGraph residualGraph;
++  for (const auto& factor : data.objective) {
++    const auto* jacobian = dynamic_cast<const JacobianFactor*>(factor.get());
++    if (!jacobian) return std::nullopt;
++    auto shifted = std::make_shared<JacobianFactor>(*jacobian);
++    shifted->getb() = -compensatedResidual(*jacobian, candidate);
++    residualGraph.push_back(shifted);
++  }
++  VectorValues refined = candidate;
++  for (const auto& [key, delta] :
++       residualGraph.optimize(impl_->ordering, EliminateQR))
++    refined.at(key) += delta;
++  return refined;
++}
++
 +}  // namespace internal
 +}  // namespace gtsam
 --- /dev/null
 +++ gtsam-4.3.0/gtsam/constrained/internal/SparseQpSolver.h
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,89 @@
 +/* ----------------------------------------------------------------------------
 + * GTSAM Copyright 2010, Georgia Tech Research Corporation,
 + * Atlanta, Georgia 30332-0415
@@ -52679,10 +52741,10 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +/** Per-call sparse QP workspace, used by ActiveSetSolver in Sparse mode.
 + * Jacobian-native objectives retain square-root elimination. Active row changes
 + * update the cached tree; proximal-center changes use its cached RHS solve.
-+ * Both paths apply one original-gradient residual correction through cached
-+ * triangular solves to improve weak-direction accuracy without another
-+ * numerical elimination. The batch option rebuilds the same working graph
-+ * and factorization for each call, using the same elimination policy.
++ * Both paths refine the working solution through cached triangular solves.
++ * A free least-squares solution that fails certification can also be refined
++ * with a fresh QR of the residual equations. The batch option rebuilds the
++ * working graph for each call using the same elimination policy.
 + */
 +class GTSAM_EXPORT SparseQpSolver {
 + public:
@@ -52702,6 +52764,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +   * regularization. Numerical failures propagate; discard a failed workspace.
 +   */
 +  VectorValues solve(const std::vector<bool>& active, const VectorValues& center);
++
++  /** After a working solve, refine an uncertified free least-squares candidate
++   * by solving for a correction in the original residual equations. Returns
++   * nullopt for proximal objectives, active constraints, or Hessian costs.
++   */
++  std::optional<VectorValues> refineUnconstrainedMinimum(
++      const VectorValues& candidate, const std::vector<bool>& active) const;
 +
 + private:
 +  struct Impl;
@@ -56801,7 +56870,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    params->qpSubproblemSolver = ActiveSetSolverParams::QpSubproblemSolver::Dense;
    return params;
  }
-@@ -535,6 +581,749 @@ TEST(QpSolver, QPS_QPTEST) {
+@@ -535,6 +581,794 @@ TEST(QpSolver, QPS_QPTEST) {
  
  }  // namespace qps_file_examples
  /* ************************************************************************* */
@@ -57086,6 +57155,51 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  const auto result = ActiveSetSolver(problem, params).optimizeWithState(initial);
 +  CHECK(result.second.converged);
 +  CHECK(assert_equal(Vector2{1.0, 0.0}, result.first.at<Vector>(0), 1e-7));
++}
++
++// A nearly exact fit must also satisfy the original stationarity tolerance.
++TEST(ActiveSetSolver, SquareRootAffineFitStationarity) {
++  const Matrix A{{100000001, 30000001}, {1, 0.25}};
++  const Vector2 optimum{1, -1};
++  const JacobianFactor cost(0, A, A * optimum);
++  QpProblem problem;
++  problem.addCost(cost);
++  for (bool incremental : {false, true}) {
++    auto params = std::make_shared<ActiveSetSolverParams>();
++    params->qpFormulation = ActiveSetSolverParams::QpFormulation::Primal;
++    params->regularization = 0;
++    params->useIncrementalSparseQp = incremental;
++    params->maxIterations = 1;
++    Values initial;
++    initial.insert(0, Vector(Vector2::Zero()));
++    const auto [values, state] =
++        ActiveSetSolver(problem, params).optimizeWithState(initial);
++    VectorValues solution;
++    solution.insert(0, values.at<Vector>(0));
++    CHECK(state.converged);
++    CHECK(assert_equal(optimum, solution.at(0), 1e-7));
++    CHECK(cost.gradient(0, solution).lpNorm<Eigen::Infinity>() <=
++          params->multiplierTolerance);
++  }
++}
++
++// The large row is constant along (-1, 1), where the derivative is y.
++TEST(ActiveSetSolver, DualProximalWeakDirectionStationarity) {
++  const double scale = 67108864;  // 2^26
++  QpProblem problem;
++  problem.addCost(
++      JacobianFactor(0, Matrix{{scale, scale}, {0, 1}}, Vector2{scale, 0}));
++  auto params = std::make_shared<ActiveSetSolverParams>();
++  params->qpFormulation = ActiveSetSolverParams::QpFormulation::Dual;
++  params->qpSubproblemSolver = ActiveSetSolverParams::QpSubproblemSolver::Dense;
++  params->regularization = 1;
++  Values initial;
++  initial.insert(0, Vector(Vector2{0, 1}));
++  const auto [values, state] =
++      ActiveSetSolver(problem, params).optimizeWithState(initial);
++  CHECK(state.converged);
++  CHECK(assert_equal(Vector2{1, 0}, values.at<Vector>(0),
++                     params->multiplierTolerance));
 +}
 +
 +// A feasible exact subproblem minimum needs no duplicate factorization.
@@ -57553,7 +57667,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    return TestRegistry::runAllTests(tr);
 --- /dev/null
 +++ gtsam-4.3.0/gtsam/constrained/tests/testSparseQpSolver.cpp
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,201 @@
 +/* ----------------------------------------------------------------------------
 + * GTSAM Copyright 2010, Georgia Tech Research Corporation,
 + * Atlanta, Georgia 30332-0415
@@ -57575,6 +57689,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +#include <gtsam/linear/NoiseModel.h>
 +#include <CppUnitLite/TestHarness.h>
 +
++#include <cmath>
 +#include <limits>
 +
 +using namespace gtsam;
@@ -57724,6 +57839,27 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +                          incremental.solve({active}, center), 1e-10));
 +    }
 +  }
++}
++
++// Resolve an affine fit from a rounded iterate even if QR initially finds
++// the exactly representable solution on this platform.
++TEST(SparseQpSolver, CorrectPerturbedAffineFit) {
++  const Matrix A{{100000030, 30000009}, {1, 0.2}};
++  SparseQpData data;
++  data.keyDimensions = {{0, 2}};
++  data.objective.emplace_shared<JacobianFactor>(0, A, Vector(A.col(0)));
++  SparseQpSolver solver(data);
++  VectorValues candidate;
++  candidate.insert(0, Vector2{1.0000000000000002, -7.7e-16});
++  solver.solve({}, candidate);
++
++  const auto refined = solver.refineUnconstrainedMinimum(candidate, {});
++  CHECK(refined.has_value());
++  const Vector& x = refined.value().at(0);
++  EXPECT_DOUBLES_EQUAL(1, x[0], 1e-15);
++  CHECK(std::abs(x[1]) < 1e-20);
++  CHECK(data.objective.at(0)->gradient(0, *refined).lpNorm<Eigen::Infinity>() <
++        1e-7);
 +}
 +
 +}  // namespace sparse_working_system
@@ -65580,6 +65716,26 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +};
 +
 +}  // namespace gtsam
+--- gtsam-4.3.0.orig/gtsam/linear/LossFunctions.h
++++ gtsam-4.3.0/gtsam/linear/LossFunctions.h
+@@ -381,6 +381,8 @@ class GTSAM_EXPORT Tukey : public Base {
+   void serialize(ARCHIVE &ar, const unsigned int /*version*/) {
+     ar &BOOST_SERIALIZATION_BASE_OBJECT_NVP(Base);
+     ar &BOOST_SERIALIZATION_NVP(c_);
++    // csquared_ is not archived, so restore it from the loaded c_.
++    if (ARCHIVE::is_loading::value) csquared_ = c_ * c_;
+   }
+ #endif
+ };
+@@ -759,6 +761,8 @@ class GTSAM_EXPORT AsymmetricTukey : pub
+   void serialize(ARCHIVE &ar, const unsigned int /*version*/) {
+     ar &BOOST_SERIALIZATION_BASE_OBJECT_NVP(Base);
+     ar &BOOST_SERIALIZATION_NVP(c_);
++    // csquared_ is not archived, so restore it from the loaded c_.
++    if (ARCHIVE::is_loading::value) csquared_ = c_ * c_;
+   }
+ #endif
+ };
 --- gtsam-4.3.0.orig/gtsam/linear/MultifrontalClique.cpp
 +++ gtsam-4.3.0/gtsam/linear/MultifrontalClique.cpp
 @@ -19,6 +19,7 @@
@@ -68557,6 +68713,48 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  TEST(NoiseModel, SmartSqrtInformation )
  {
    bool smart = true;
+--- gtsam-4.3.0.orig/gtsam/linear/tests/testSerializationLinear.cpp
++++ gtsam-4.3.0/gtsam/linear/tests/testSerializationLinear.cpp
+@@ -192,6 +192,39 @@ TEST(Serialization, graduationSchemeIneq
+   EXPECT(!tlsGncSuperlinear->equals(*tlsStandard));
+ }
+ 
++/* ************************************************************************* */
++// A deserialized Tukey loss must weight errors with its own threshold c, not
++// with the default one.
++TEST(Serialization, tukeyLossFunctions) {
++  using noiseModel::mEstimator::AsymmetricTukey;
++  using noiseModel::mEstimator::Tukey;
++
++  const double c = 2.0, error = 0.5;
++
++  const Tukey tukey(c);
++  Tukey tukeyText, tukeyXML, tukeyBinary;
++  roundtrip(tukey, tukeyText);
++  roundtripXML(tukey, tukeyXML);
++  roundtripBinary(tukey, tukeyBinary);
++  for (const Tukey& deserialized : {tukeyText, tukeyXML, tukeyBinary}) {
++    EXPECT_DOUBLES_EQUAL(tukey.weight(error), deserialized.weight(error), 1e-9);
++    EXPECT_DOUBLES_EQUAL(tukey.loss(error), deserialized.loss(error), 1e-9);
++  }
++
++  const AsymmetricTukey asymmetricTukey(c);
++  AsymmetricTukey asymmetricText, asymmetricXML, asymmetricBinary;
++  roundtrip(asymmetricTukey, asymmetricText);
++  roundtripXML(asymmetricTukey, asymmetricXML);
++  roundtripBinary(asymmetricTukey, asymmetricBinary);
++  for (const AsymmetricTukey& deserialized :
++       {asymmetricText, asymmetricXML, asymmetricBinary}) {
++    EXPECT_DOUBLES_EQUAL(asymmetricTukey.weight(error),
++                         deserialized.weight(error), 1e-9);
++    EXPECT_DOUBLES_EQUAL(asymmetricTukey.loss(error), deserialized.loss(error),
++                         1e-9);
++  }
++}
++
+ /* Create GUIDs for factors */
+ /* ************************************************************************* */
+ BOOST_CLASS_EXPORT_GUID(gtsam::JacobianFactor, "gtsam::JacobianFactor")
 --- gtsam-4.3.0.orig/gtsam/navigation/AttitudeFactor.h
 +++ gtsam-4.3.0/gtsam/navigation/AttitudeFactor.h
 @@ -203,4 +203,11 @@ template <class VALUE>
