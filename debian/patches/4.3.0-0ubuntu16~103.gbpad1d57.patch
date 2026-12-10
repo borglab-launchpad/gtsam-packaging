@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Borglab Builder <borglab.launchpad@gmail.com>
-Date: Dec, 10 2026 05:13:54 +0000
+Date: Dec, 10 2026 23:58:23 +0000
 Subject: [PATCH] <short summary of the patch>
 
 TODO: Put a short summary on the line above and replace this paragraph
@@ -68835,6 +68835,155 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      }
      this->P_ = A_local * this->P_ * A_local.transpose() + Q;
    }
+--- gtsam-no-tbb-4.3.0.orig/gtsam/navigation/ManifoldEKF.h
++++ gtsam-no-tbb-4.3.0/gtsam/navigation/ManifoldEKF.h
+@@ -144,13 +144,16 @@ class ManifoldEKF {
+    * Measurement update: Corrects the state and covariance using a
+    * pre-calculated predicted measurement and its Jacobian.
+    *
++   * The correction and Joseph-form covariance are expressed in the old state's
++   * chart. The retraction's increment Jacobian (H2) maps the remaining error
++   * into the chart at the corrected state. This correction and recentering are
++   * performed by reset(), using numerical derivatives if H2 is unavailable.
++   *
+    * @tparam Measurement type of the measurement space.
+    * @param prediction Predicted measurement.
+    * @param H Jacobian of the measurement function h.
+    * @param z Observed measurement.
+    * @param R Measurement noise covariance.
+-   * @param performReset If true (default), performs a reset (transport) after
+-   * update; otherwise, just retracts the state.
+    */
+   template <typename Measurement>
+   void update(
+@@ -158,8 +161,7 @@ class ManifoldEKF {
+       const Eigen::Matrix<double, traits<Measurement>::dimension, Dim>& H,
+       const Measurement& z,
+       const Eigen::Matrix<double, traits<Measurement>::dimension,
+-                          traits<Measurement>::dimension>& R,
+-      bool performReset = true) {
++                          traits<Measurement>::dimension>& R) {
+     static constexpr int MeasDim = traits<Measurement>::dimension;
+ 
+     // Innovation: y = h(x_pred) - z. In tangent space: local(z, h(x_pred))
+@@ -178,11 +180,7 @@ class ManifoldEKF {
+     // --- Update covariance in the tangent space at the current state
+     this->JosephUpdate(K, H, R);
+ 
+-    // Update state using retract/ transport or just retract
+-    if (performReset)
+-      reset(delta_xi);
+-    else
+-      X_ = traits<M>::Retract(X_, delta_xi);
++    reset(delta_xi);
+   }
+ 
+   /**
+@@ -194,13 +192,11 @@ class ManifoldEKF {
+    * @param h Measurement model function.
+    * @param z Observed measurement.
+    * @param R Measurement noise covariance.
+-   * @param performReset If true (default), transport covariance after retract.
+    */
+   template <typename Measurement, typename MeasurementFunction>
+   void update(MeasurementFunction&& h, const Measurement& z,
+               const Eigen::Matrix<double, traits<Measurement>::dimension,
+-                                  traits<Measurement>::dimension>& R,
+-              bool performReset = true) {
++                                  traits<Measurement>::dimension>& R) {
+     static_assert(IsManifold<Measurement>::value,
+                   "Template parameter Measurement must be a GTSAM Manifold.");
+ 
+@@ -209,7 +205,7 @@ class ManifoldEKF {
+     Measurement prediction = h(X_, H);
+ 
+     // Call the other update function
+-    update<Measurement>(prediction, H, z, R, performReset);
++    update<Measurement>(prediction, H, z, R);
+   }
+ 
+   /**
+@@ -221,33 +217,45 @@ class ManifoldEKF {
+    * @param H Measurement Jacobian matrix.
+    * @param z Observed measurement vector.
+    * @param R Measurement noise covariance matrix.
+-   * @param performReset If true (default), transport covariance after retract.
+    */
+   void updateWithVector(const gtsam::Vector& prediction, const Matrix& H,
+-                        const gtsam::Vector& z, const Matrix& R,
+-                        bool performReset = true) {
++                        const gtsam::Vector& z, const Matrix& R) {
+     validateInputs(prediction, H, z, R);
+-    update<Vector>(prediction, H, z, R, performReset);
++    update<Vector>(prediction, H, z, R);
+   }
+ 
+   /**
+-   * Reset step: retract the state by a tangent perturbation and, if available,
+-   * transport the covariance from the old tangent space to the new tangent
+-   * space.
++   * Inject a posterior correction and recenter its covariance at the new state.
++   * The input covariance describes the remaining error about eta in the old
++   * state's chart, as produced by JosephUpdate(). The increment Jacobian H2 of
++   * Retract maps this error into the corrected state's chart. If analytic H2 is
++   * unavailable, it is computed by central differences in those charts.
+    *
+-   * If the retract supports a Jacobian argument, we compute B and update
+-   * P <- B P B^T. Otherwise, we leave the covariance unchanged.
++   * To propagate starting-state uncertainty through a fixed motion instead,
++   * call predict() with the retraction's starting-state Jacobian H1.
+    */
+   void reset(const TangentVector& eta) {
+-    if constexpr (HasRetractJacobian<M>::value) {
+-      Jacobian B;
+-      if constexpr (Dim == Eigen::Dynamic) B.resize(n_, n_);
+-      X_ = traits<M>::Retract(X_, eta, &B);
+-      P_ = B * P_ * B.transpose();
++    Jacobian B;
++    if constexpr (Dim == Eigen::Dynamic) B.resize(n_, n_);
++    if constexpr (HasRetractIncrementJacobian<M>::value) {
++      X_ = traits<M>::Retract(X_, eta, {}, &B);
+     } else {
+-      X_ = traits<M>::Retract(X_, eta);
+-      // Covariance unchanged when Jacobian is not available.
++      const M correctedState = traits<M>::Retract(X_, eta);
++      constexpr double step = 1e-5;
++      TangentVector perturbed = eta;
++      for (size_t column = 0; column < n_; ++column) {
++        perturbed[column] = eta[column] + step;
++        const TangentVector plus = traits<M>::Local(
++            correctedState, traits<M>::Retract(X_, perturbed));
++        perturbed[column] = eta[column] - step;
++        const TangentVector minus = traits<M>::Local(
++            correctedState, traits<M>::Retract(X_, perturbed));
++        B.col(column) = (plus - minus) / (2.0 * step);
++        perturbed[column] = eta[column];
++      }
++      X_ = correctedState;
+     }
++    P_ = B * P_ * B.transpose();
+   }
+ 
+  protected:
+@@ -287,14 +295,14 @@ class ManifoldEKF {
+   size_t n_;      ///< Runtime tangent space dimension of M.
+ 
+  private:
+-  // Detection helper: check if traits<T>::Retract(x, v, Jacobian*) is valid.
++  // Detection helper: check whether Retract provides the increment Jacobian H2.
+   template <typename T, typename = void>
+-  struct HasRetractJacobian : std::false_type {};
++  struct HasRetractIncrementJacobian : std::false_type {};
+   template <typename T>
+-  struct HasRetractJacobian<
++  struct HasRetractIncrementJacobian<
+       T, std::void_t<decltype(traits<T>::Retract(
+              std::declval<const T&>(),
+-             std::declval<const typename traits<T>::TangentVector&>(),
++             std::declval<const typename traits<T>::TangentVector&>(), {},
+              (Jacobian*)nullptr))>> : std::true_type {};
+ };
+ 
 --- gtsam-no-tbb-4.3.0.orig/gtsam/navigation/NavState.h
 +++ gtsam-no-tbb-4.3.0/gtsam/navigation/NavState.h
 @@ -225,6 +225,14 @@ public:
@@ -69252,6 +69401,29 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +struct traits<NhcFactorCalib> : public Testable<NhcFactorCalib> {};
 +
 +}  // namespace gtsam
+--- gtsam-no-tbb-4.3.0.orig/gtsam/navigation/doc/EKF-variants.md
++++ gtsam-no-tbb-4.3.0/gtsam/navigation/doc/EKF-variants.md
+@@ -105,6 +105,20 @@ and the state is updated via the retract
+ 
+ ```ManifoldEKF``` contains two ```update``` overloads. One ```update``` takes in a measurement model with $h$ and computes its Jacobian $H$. The second version takes in $h$ and a pre-computed Jacobian $H$.
+ 
++Both overloads and the Python/MATLAB `updateWithVector(prediction, H, z, R)`
++bridge always recenter the posterior covariance at the corrected state. After
++the Joseph update, `reset(delta_xi)` injects the correction and transports the
++remaining uncertainty using the retraction's increment Jacobian H2. Manifolds
++without analytic H2 use central differences. A custom C++ measurement update
++can call `JosephUpdate(K, H, R)` followed by `reset(delta_xi)` for the same
++correction behavior.
++
++The former `performReset` argument has been removed. Callers should remove that
++argument and let the update perform the complete correction; an additional
++`reset()` would apply the correction twice. Standalone `reset()` now also uses
++H2. To propagate uncertainty through a fixed motion, compute its next state and
++starting-state Jacobian H1, then call `predict(nextState, H1, Q)` instead.
++
+ The ```LieGroupEKF``` and ```InvariantEKF``` inherit the predict and update logic from this code. 
+ 
+ ## LieGroupEKF
 --- gtsam-no-tbb-4.3.0.orig/gtsam/navigation/doc/LeggedEstimator.ipynb
 +++ gtsam-no-tbb-4.3.0/gtsam/navigation/doc/LeggedEstimator.ipynb
 @@ -72,7 +72,7 @@
@@ -69558,7 +69730,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  }
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam/navigation/navigation_geometric.i
-@@ -0,0 +1,256 @@
+@@ -0,0 +1,255 @@
 +//*************************************************************************
 +// navigation_geometric: Lie-group and equivariant filters, kept separate from
 +// navigation.i to reduce wrapper build memory.
@@ -69610,8 +69782,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +
 +  // Only vector-based measurements are supported in wrapper
 +  void updateWithVector(const gtsam::Vector& prediction, const gtsam::Matrix& H,
-+                        const gtsam::Vector& z, const gtsam::Matrix& R,
-+                        bool performReset = true);
++                        const gtsam::Vector& z, const gtsam::Matrix& R);
 +};
 +
 +#include <gtsam/navigation/LieGroupEKF.h>
@@ -69909,6 +70080,298 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  int main() {
    TestResult tr;
    return TestRegistry::runAllTests(tr);
+--- gtsam-no-tbb-4.3.0.orig/gtsam/navigation/tests/testInvariantEKF.cpp
++++ gtsam-no-tbb-4.3.0/gtsam/navigation/tests/testInvariantEKF.cpp
+@@ -32,6 +32,7 @@ Vector2 h_gps(const Pose2& X, OptionalJa
+   return X.translation(H);
+ }
+ 
++// Verifies prediction and correction covariances use each updated state's chart.
+ TEST(IEKF_Pose2, PredictUpdateSequence) {
+   // GIVEN: Initial state, covariance, noises, motions, measurements
+   // (from IEKF_SE2Example.cpp)
+@@ -63,7 +64,7 @@ TEST(IEKF_Pose2, PredictUpdateSequence)
+   EXPECT(assert_equal(P1_expected, ekf.covariance(), 1e-9));
+ 
+   // --- First Update ---
+-  ekf.update(h_gps, z1, R, false);
++  ekf.update(h_gps, z1, R);
+ 
+   // Calculate expected state and covariance (manual Kalman steps)
+   Matrix H1;  // H = dh/dlocal(X) -> 2x3
+@@ -72,10 +73,10 @@ TEST(IEKF_Pose2, PredictUpdateSequence)
+   Matrix S1 = H1 * P1_expected * H1.transpose() + R;
+   Matrix K1 = P1_expected * H1.transpose() * S1.inverse();  // Gain (3x2)
+   Vector3 delta_xi1 = -K1 * y1;  // Correction (tangent space)
+-  Pose2 X1_updated_expected = X1_expected.retract(delta_xi1);
++  Matrix3 B1;
++  Pose2 X1_updated_expected = X1_expected.retract(delta_xi1, {}, B1);
+   Matrix3 I_KH1 = Matrix3::Identity() - K1 * H1;
+-  Matrix3 P1_updated_expected =
+-      I_KH1 * P1_expected;  // Standard form P = (I-KH)P
++  Matrix3 P1_updated_expected = B1 * (I_KH1 * P1_expected) * B1.transpose();
+ 
+   // Verify
+   EXPECT(assert_equal(X1_updated_expected, ekf.state(), 1e-9));
+@@ -95,7 +96,7 @@ TEST(IEKF_Pose2, PredictUpdateSequence)
+   EXPECT(assert_equal(P2_expected, ekf.covariance(), 1e-9));
+ 
+   // --- Second Update ---
+-  ekf.update(h_gps, z2, R, false);
++  ekf.update(h_gps, z2, R);
+ 
+   // Calculate expected state and covariance (manual Kalman steps)
+   Matrix H2;  // 2x3
+@@ -104,9 +105,10 @@ TEST(IEKF_Pose2, PredictUpdateSequence)
+   Matrix S2 = H2 * P2_expected * H2.transpose() + R;
+   Matrix K2 = P2_expected * H2.transpose() * S2.inverse();  // Gain (3x2)
+   Vector3 delta_xi2 = -K2 * y2;  // Correction (tangent space)
+-  Pose2 X2_updated_expected = X2_expected.retract(delta_xi2);
++  Matrix3 B2;
++  Pose2 X2_updated_expected = X2_expected.retract(delta_xi2, {}, B2);
+   Matrix3 I_KH2 = Matrix3::Identity() - K2 * H2;
+-  Matrix3 P2_updated_expected = I_KH2 * P2_expected;  // Standard form
++  Matrix3 P2_updated_expected = B2 * (I_KH2 * P2_expected) * B2.transpose();
+ 
+   // Verify
+   EXPECT(assert_equal(X2_updated_expected, ekf.state(), 1e-9));
+--- gtsam-no-tbb-4.3.0.orig/gtsam/navigation/tests/testLeggedEstimator.cpp
++++ gtsam-no-tbb-4.3.0/gtsam/navigation/tests/testLeggedEstimator.cpp
+@@ -466,7 +466,8 @@ TEST(LeggedEstimator, TouchdownFlagReini
+ }
+ 
+ /* ************************************************************************* */
+-TEST(LeggedEstimator, HeightPriorChangesInvariantFilterContactUpdate) {
++// Verifies a nearby terrain prior pulls the estimated foot height toward it.
++TEST(LeggedEstimator, HeightPriorPullsFootTowardTerrain) {
+   LeggedEstimatorParams params = makeParams();
+   params.body_P_imu = Pose3(Rot3(), Point3(0.30, 0.0, 0.15));
+   params.footholdInitSigma = 0.5;
+@@ -482,6 +483,9 @@ TEST(LeggedEstimator, HeightPriorChanges
+       I_3x3 * (params.footholdInitSigma * params.footholdInitSigma);
+ 
+   const ContactMeasurement contact{0, Vector3::Zero(), false};
++  const double terrainHeight = 0.0;
++  const Point3 initializedFoothold = navState0.pose().transformFrom(
++      params.body_P_imu.transformTo(contact.bodyPoint));
+ 
+   LeggedInvariantEKF noPrior(navState0, oneFoot(Vector3::Zero()), P0, params,
+                              {"foot"});
+@@ -492,12 +496,15 @@ TEST(LeggedEstimator, HeightPriorChanges
+ 
+   LeggedInvariantEKF withPrior(navState0, oneFoot(Vector3::Zero()), P0, params,
+                                {"foot"});
+-  withPrior.turnHeightPriorOn(10.0);
++  withPrior.turnHeightPriorOn(terrainHeight);
+   withPrior.processContacts({contact});
+   const double withPriorFootHeight =
+       Point3(footholdsFromEstimate(withPrior.estimate()).col(0)).z();
+ 
+-  CHECK(std::abs(withPriorFootHeight - noPriorFootHeight) > 1.0);
++  EXPECT_DOUBLES_EQUAL(initializedFoothold.z(), noPriorFootHeight, 1e-12);
++  CHECK(std::abs(noPriorFootHeight - terrainHeight) > params.heightPriorSigma);
++  EXPECT_DOUBLES_EQUAL(terrainHeight, withPriorFootHeight,
++                      params.heightPriorSigma);
+ }
+ 
+ /* ************************************************************************* */
+--- gtsam-no-tbb-4.3.0.orig/gtsam/navigation/tests/testManifoldEKF.cpp
++++ gtsam-no-tbb-4.3.0/gtsam/navigation/tests/testManifoldEKF.cpp
+@@ -20,7 +20,9 @@
+ #include <gtsam/base/numericalDerivative.h>
+ #include <gtsam/geometry/Point3.h>
+ #include <gtsam/geometry/Pose2.h>
++#include <gtsam/geometry/Rot3.h>
+ #include <gtsam/geometry/Unit3.h>
++#include <gtsam/navigation/LieGroupEKF.h>
+ #include <gtsam/navigation/ManifoldEKF.h>
+ 
+ #include <Eigen/Cholesky>
+@@ -110,6 +112,7 @@ TEST(ManifoldEKF_Unit3, Predict) {
+ }
+ 
+ //==============================================================================
++// Verifies correction recentering also works without an analytic H2.
+ TEST(ManifoldEKF_Unit3, Update) {
+   Unit3EKFTest data;
+ 
+@@ -145,7 +148,12 @@ TEST(ManifoldEKF_Unit3, Update) {
+   // 5. Expected Updated State and Covariance
+   Unit3 p_updated_expected = p_start.retract(delta_xi);
+   Matrix2 I_KH = I_2x2 - K * H;
+-  Matrix2 P_updated_expected = I_KH * P_start;
++  auto retractCorrection = [&](const Vector2& correction) {
++    return p_start.retract(correction);
++  };
++  const Matrix2 B = numericalDerivative11<Unit3, Vector2>(retractCorrection,
++                                                        delta_xi);
++  Matrix2 P_updated_expected = B * (I_KH * P_start) * B.transpose();
+ 
+   // --- Compare EKF result with manual calculation ---
+   EXPECT(assert_equal(p_updated_expected, ekf.state(), 1e-8));
+@@ -160,7 +168,8 @@ const Vector3 eta = Vector3{15, -5, 30}
+ }  // namespace pose2_manifold_ekf_example
+ 
+ //==============================================================================
+-TEST(ManifoldEKF_Pose2, ResetUsesRetractJacobian) {
++// Verifies that a fixed motion propagates starting-state uncertainty with H1.
++TEST(ManifoldEKF_Pose2, PredictFixedMotionUsesStartingStateJacobian) {
+   using namespace pose2_manifold_ekf_example;
+   ManifoldEKF<Pose2> ekf(X0, P0);
+ 
+@@ -168,7 +177,7 @@ TEST(ManifoldEKF_Pose2, ResetUsesRetract
+   Pose2 expected_state = traits<Pose2>::Retract(X0, eta, &B);
+   Matrix3 expected_covariance = B * P0 * B.transpose();
+ 
+-  ekf.reset(eta);
++  ekf.predict(expected_state, B, Matrix3::Zero());
+ 
+   EXPECT(assert_equal(expected_state, ekf.state(), 1e-9));
+   EXPECT(assert_equal(expected_covariance, ekf.covariance(), 1e-9));
+@@ -176,10 +185,11 @@ TEST(ManifoldEKF_Pose2, ResetUsesRetract
+ }
+ 
+ //==============================================================================
+-TEST(ManifoldEKF_Pose2, ResetCovarianceMonteCarlo) {
++// Compares prediction with uncertain starting poses under a fixed motion.
++TEST(ManifoldEKF_Pose2, FixedMotionCovarianceMonteCarlo) {
+   Pose2 X0(0.2, -0.4, 0.3);
+   Matrix3 P0 = Matrix3{{20, 3, -1}, {3, 25, 2}, {-1, 2, 15}} * 1e-5;
+-  Vector3 eta{1e-3, -8e-4, 1.2e-3};
++  Vector3 eta{0.3, -0.2, 0.4};
+   ManifoldEKF<Pose2> ekf(X0, P0);
+ 
+   Matrix3 B;
+@@ -209,11 +219,127 @@ TEST(ManifoldEKF_Pose2, ResetCovarianceM
+                         static_cast<double>(kNumSamples - 1)) *
+                        (mean * mean.transpose());
+ 
+-  ekf.reset(eta);
++  ekf.predict(X1, B, Matrix3::Zero());
+   EXPECT(assert_equal(expected_covariance, ekf.covariance(), 1e-9));
+-  EXPECT(assert_equal(expected_covariance, sample_covariance, 1e-2));
++  EXPECT((expected_covariance - sample_covariance).norm() /
++             expected_covariance.norm() <
++         0.03);
++}
++
++/* ************************************************************************* */
++namespace rotation_measurement_update {
++
++struct Fixture {
++  const Rot3 initialState;
++  const Matrix3 priorCovariance = Vector3{4e-4, 1e-4, 1.8e-3}.asDiagonal();
++  const Matrix13 measurementJacobian{{0.0, 0.0, 1.0}};
++  const Matrix1 measurementCovariance{{1.8e-3}};
++  const double measurement = 0.4;
++  const Vector3 correction{0.0, 0.0, 0.2};
++  const Matrix3 posteriorCovariance = Vector3{4e-4, 1e-4, 9e-4}.asDiagonal();
++  const Rot3 updatedState = traits<Rot3>::Retract(initialState, correction);
++
++  // Differentiate the remaining old-chart error in the configured new chart.
++  Matrix3 recenteredCovariance() const {
++    auto recenteredError = [this](const Vector3& error) -> Vector3 {
++      return traits<Rot3>::Local(
++          updatedState, traits<Rot3>::Retract(initialState, correction + error));
++    };
++    const Matrix3 B = numericalDerivative11<Vector3, Vector3>(
++        recenteredError, Vector3::Zero());
++    return B * posteriorCovariance * B.transpose();
++  }
++};
++
++// Verifies update transports posterior errors through the increment derivative.
++TEST(ManifoldEKF_Rot3, UpdateRecentersPosteriorCovariance) {
++  const Fixture data;
++  ManifoldEKF<Rot3> ekf(data.initialState, data.priorCovariance);
++  ekf.update(0.0, data.measurementJacobian, data.measurement,
++             data.measurementCovariance);
++
++  EXPECT(assert_equal(data.updatedState, ekf.state(), 1e-12));
++  EXPECT(assert_equal(data.recenteredCovariance(), ekf.covariance(), 1e-10));
++}
++
++// Verifies the inherited vector bridge also recenters posterior covariance.
++TEST(ManifoldEKF_Rot3, InheritedVectorUpdateRecentersPosteriorCovariance) {
++  const Fixture data;
++  LieGroupEKF<Rot3> ekf(data.initialState, data.priorCovariance);
++  ekf.updateWithVector(Vector1{0.0}, data.measurementJacobian,
++                       Vector1{data.measurement}, data.measurementCovariance);
++
++  EXPECT(assert_equal(data.updatedState, ekf.state(), 1e-12));
++  EXPECT(assert_equal(data.recenteredCovariance(), ekf.covariance(), 1e-10));
++}
++
++// Verifies a custom Joseph update followed by reset matches the full update.
++TEST(ManifoldEKF_Rot3, ManualUpdateAndResetRecentersPosteriorCovariance) {
++  const Fixture data;
++  ManifoldEKF<Rot3> ekf(data.initialState, data.priorCovariance);
++  const Matrix31 gain =
++      ekf.KalmanGain(data.measurementJacobian, data.measurementCovariance);
++  ekf.JosephUpdate(gain, data.measurementJacobian, data.measurementCovariance);
++  ekf.reset(gain * data.measurement);
++
++  EXPECT(assert_equal(data.updatedState, ekf.state(), 1e-12));
++  EXPECT(assert_equal(data.recenteredCovariance(), ekf.covariance(), 1e-10));
+ }
+ 
++}  // namespace rotation_measurement_update
++/* ************************************************************************* */
++
++namespace starting_state_jacobian_only {
++struct State {
++  Pose2 pose;
++};
++}  // namespace starting_state_jacobian_only
++
++namespace gtsam {
++// Runtime-sized traits providing H1 but no increment Jacobian H2.
++template <>
++struct traits<starting_state_jacobian_only::State> {
++  static constexpr int dimension = Eigen::Dynamic;
++  using ManifoldType = starting_state_jacobian_only::State;
++  using TangentVector = Vector;
++  using structure_category = manifold_tag;
++
++  static size_t GetDimension(const ManifoldType&) { return 3; }
++
++  static ManifoldType Retract(const ManifoldType& origin, const Vector& v,
++                             OptionalJacobian<3, 3> H1 = {}) {
++    return {traits<Pose2>::Retract(origin.pose, v, H1)};
++  }
++
++  static Vector Local(const ManifoldType& origin, const ManifoldType& other) {
++    return traits<Pose2>::Local(origin.pose, other.pose);
++  }
++};
++}  // namespace gtsam
++
++/* ************************************************************************* */
++namespace starting_state_jacobian_only {
++
++// Verifies numerical recentering is used instead of H1 when H2 is unavailable.
++TEST(ManifoldEKF, UpdateWithoutIncrementJacobian) {
++  const rotation_measurement_update::Fixture data;
++  const State initial{Pose2(0.2, -0.4, 0.3)};
++  ManifoldEKF<State> ekf(initial, data.priorCovariance);
++  ekf.update(0.0, data.measurementJacobian, data.measurement,
++             data.measurementCovariance);
++
++  EXPECT(assert_equal(initial.pose.retract(data.correction), ekf.state().pose,
++                      1e-12));
++  Matrix3 B;
++  traits<Pose2>::Retract(initial.pose, data.correction, {}, B);
++  const Matrix3 expectedCovariance =
++      B * data.posteriorCovariance * B.transpose();
++  EXPECT(assert_equal(expectedCovariance, ekf.covariance(), 1e-10));
++}
++
++}  // namespace starting_state_jacobian_only
++/* ************************************************************************* */
++
+ //==============================================================================
+ // Define simple dynamics and measurement for a 2x2 Matrix state
+ namespace manifold_ekf_example {
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam/navigation/tests/testNhcFactor.cpp
 @@ -0,0 +1,269 @@
@@ -101330,7 +101793,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}  // namespace gtsam
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam_unstable/navigation/MEKF.cpp
-@@ -0,0 +1,184 @@
+@@ -0,0 +1,172 @@
 +/* ----------------------------------------------------------------------------
 +
 + * GTSAM Copyright 2010, Georgia Tech Research Corporation,
@@ -101353,8 +101816,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 + *   p+ = p + v dt
 + * F: finite-diff of discrete map in local coords, re-evaluated each step.
 + *
-+ * Attitude correction via Retract, followed by the posterior-mean covariance
-+ * reset P <- B P B^T, B = resetJacobian(eta).
++ * Measurement correction and posterior covariance recentering use ManifoldEKF.
 + */
 +
 +#include <gtsam/base/Matrix.h>
@@ -101457,14 +101919,14 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +void MEKF::updatePosition(const Vector3& pi, const Covariance3& R_pos) {
 +  const Vector3 prediction = PositionOutput::predict(this->state());
 +  const PositionOutput::Jacobian H = PositionOutput::jacobian();
-+  updateWithReset(prediction, H, pi, R_pos);
++  updateWithVector(prediction, H, pi, R_pos);
 +}
 +
 +void MEKF::updateDvl(const Vector3& z_dvl, const Covariance3& R_dvl) {
 +  const Vector3 prediction = BodyVelocityOutput::predict(this->state());
 +  const BodyVelocityOutput::Jacobian H =
 +      BodyVelocityOutput::jacobian(this->state());
-+  updateWithReset(prediction, H, z_dvl, R_dvl);
++  updateWithVector(prediction, H, z_dvl, R_dvl);
 +}
 +
 +void MEKF::updateDepth(double z_depth, const Covariance1& R_depth,
@@ -101483,24 +101945,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +void MEKF::updateDepthDirect(double z_depth, const Covariance1& R_depth) {
 +  const Vector1 prediction{DepthOutput::predict(this->state())};
 +  const Vector1 z{z_depth};
-+  updateWithReset(prediction, DepthOutput::jacobian(), z, R_depth);
++  updateWithVector(prediction, DepthOutput::jacobian(), z, R_depth);
 +}
 +
 +MEKF::Jacobian MEKF::resetJacobian(const TangentVector& eta) {
 +  Jacobian B = Jacobian::Identity();
 +  B.block<3, 3>(0, 0) = gtsam::Rot3::ExpmapDerivative(eta.head<3>());
 +  return B;
-+}
-+
-+void MEKF::updateWithReset(const gtsam::Vector& prediction,
-+                           const gtsam::Matrix& H, const gtsam::Vector& z,
-+                           const gtsam::Matrix& R) {
-+  const MEKFState prior = this->state();
-+  this->updateWithVector(prediction, H, z, R, /*performReset=*/false);
-+  const TangentVector eta =
-+      gtsam::traits<MEKFState>::Local(prior, this->state());
-+  const Jacobian B = resetJacobian(eta);
-+  this->P_ = B * this->P_ * B.transpose();
 +}
 +
 +MEKF::TangentVector MEKF::errorStateVector(const MEKFState& X_true) const {
@@ -101517,7 +101968,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}  // namespace gtsam
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam_unstable/navigation/MEKF.h
-@@ -0,0 +1,209 @@
+@@ -0,0 +1,203 @@
 +/* ----------------------------------------------------------------------------
 +
 + * GTSAM Copyright 2010, Georgia Tech Research Corporation,
@@ -101717,19 +102168,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +   * TGEqF::resetMatrix.
 +   */
 +  static Jacobian resetJacobian(const TangentVector& eta);
-+
-+ private:
-+  /// Kalman update in the current chart followed by the covariance reset
-+  /// P <- B P B^T with B = resetJacobian(eta).
-+  void updateWithReset(const gtsam::Vector& prediction, const gtsam::Matrix& H,
-+                       const gtsam::Vector& z, const gtsam::Matrix& R);
 +};
 +
 +}  // namespace mekf
 +}  // namespace gtsam
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam_unstable/navigation/MEKFGeometry.cpp
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,91 @@
 +/* ----------------------------------------------------------------------------
 +
 + * GTSAM Copyright 2010, Georgia Tech Research Corporation,
@@ -101769,9 +102214,22 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}  // namespace mekf
 +
 +mekf::MEKFState traits<mekf::MEKFState>::Retract(const mekf::MEKFState& xi,
-+                                                 const TangentVector& delta) {
++                                                 const TangentVector& delta,
++                                                 OptionalJacobian<15, 15> H1,
++                                                 OptionalJacobian<15, 15> H2) {
++  Matrix3 rotationJacobian;
++  const Rot3 increment =
++      Rot3::Expmap(delta.head<3>(), H2 ? &rotationJacobian : nullptr);
++  if (H1) {
++    H1->setIdentity();
++    H1->block<3, 3>(0, 0) = increment.matrix().transpose();
++  }
++  if (H2) {
++    H2->setIdentity();
++    H2->block<3, 3>(0, 0) = rotationJacobian;
++  }
 +  mekf::MEKFState result;
-+  result.R = xi.R * Rot3::Expmap(delta.segment<3>(0));
++  result.R = xi.R * increment;
 +  result.v = xi.v + delta.segment<3>(3);
 +  result.p = xi.p + delta.segment<3>(6);
 +  result.b_gyro = xi.b_gyro + delta.segment<3>(9);
@@ -101810,7 +102268,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}  // namespace gtsam
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam_unstable/navigation/MEKFGeometry.h
-@@ -0,0 +1,85 @@
+@@ -0,0 +1,91 @@
 +/* ----------------------------------------------------------------------------
 +
 + * GTSAM Copyright 2010, Georgia Tech Research Corporation,
@@ -101880,8 +102338,14 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  static constexpr int dimension = 15;
 +  static int GetDimension(const mekf::MEKFState&) { return dimension; }
 +
++  /**
++   * Apply a right-multiplicative attitude correction and additive vector
++   * corrections, with Jacobians for the starting state H1 and increment H2.
++   */
 +  static mekf::MEKFState Retract(const mekf::MEKFState& xi,
-+                                 const TangentVector& delta);
++                                 const TangentVector& delta,
++                                 OptionalJacobian<15, 15> H1 = {},
++                                 OptionalJacobian<15, 15> H2 = {});
 +  static TangentVector Local(const mekf::MEKFState& xi_ref,
 +                             const mekf::MEKFState& xi);
 +
@@ -101898,7 +102362,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}  // namespace gtsam
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam_unstable/navigation/TFGGeometry.cpp
-@@ -0,0 +1,220 @@
+@@ -0,0 +1,225 @@
 +/* ----------------------------------------------------------------------------
 +
 + * GTSAM Copyright 2010, Georgia Tech Research Corporation,
@@ -102112,7 +102576,12 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +
 +T::Jacobian T::AdjointMap(const G& X) { return X.AdjointMap(); }
 +
-+G T::Retract(const G& X, const TangentVector& xi) { return X * G::Expmap(xi); }
++G T::Retract(const G& X, const TangentVector& xi, ChartJacobian H1,
++             ChartJacobian H2) {
++  const G increment = Expmap(xi, H2);
++  if (H1) *H1 = increment.inverse().AdjointMap();
++  return X * increment;
++}
 +
 +T::TangentVector T::Local(const G& X, const G& Y) {
 +  return (X.inverse() * Y).Logmap();
@@ -102121,7 +102590,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}  // namespace gtsam
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam_unstable/navigation/TFGGeometry.h
-@@ -0,0 +1,134 @@
+@@ -0,0 +1,140 @@
 +/* ----------------------------------------------------------------------------
 +
 + * GTSAM Copyright 2010, Georgia Tech Research Corporation,
@@ -102238,8 +102707,14 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  static Jacobian AdjointMap(const tfg::TwoFrameGroup& X);
 +
 +  // Manifold
++  /**
++   * Apply X * Expmap(xi), with Jacobians for the starting state H1 and
++   * increment H2 in the resulting state's local chart.
++   */
 +  static tfg::TwoFrameGroup Retract(const tfg::TwoFrameGroup& X,
-+                                    const TangentVector& xi);
++                                    const TangentVector& xi,
++                                    ChartJacobian H1 = {},
++                                    ChartJacobian H2 = {});
 +  static TangentVector Local(const tfg::TwoFrameGroup& X,
 +                             const tfg::TwoFrameGroup& Y);
 +};
@@ -102258,7 +102733,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}  // namespace gtsam
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam_unstable/navigation/TFGInEKF.cpp
-@@ -0,0 +1,290 @@
+@@ -0,0 +1,279 @@
 +/* ----------------------------------------------------------------------------
 +
 + * GTSAM Copyright 2010, Georgia Tech Research Corporation,
@@ -102486,7 +102961,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  const Matrix3 Rm = X.R.matrix();
 +  const Covariance3 R_meas = Rm.transpose() * R_pos * Rm;
 +
-+  updateWithReset(prediction, H, z, R_meas);
++  updateWithVector(prediction, H, z, R_meas);
 +}
 +
 +void TFGInEKF::updateDvl(const Vector3& z_dvl, const Covariance3& R_dvl) {
@@ -102496,7 +102971,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  const Vector3 prediction = BodyVelocityOutput::predict(X);
 +  const BodyVelocityOutput::Jacobian H = BodyVelocityOutput::jacobian(X);
 +
-+  updateWithReset(prediction, H, z_dvl, R_dvl);
++  updateWithVector(prediction, H, z_dvl, R_dvl);
 +}
 +
 +void TFGInEKF::updateDepth(double z_depth, const Covariance1& R_depth,
@@ -102516,24 +102991,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  const TwoFrameGroup& X = this->state();
 +  const Vector1 prediction{DepthOutput::predict(X)};
 +  const Vector1 z{z_depth};
-+  updateWithReset(prediction, DepthOutput::jacobian(X), z, R_depth);
++  updateWithVector(prediction, DepthOutput::jacobian(X), z, R_depth);
 +}
 +
 +TFGInEKF::Jacobian TFGInEKF::resetJacobian(const TangentVector& eta) {
 +  Jacobian B;
 +  gtsam::traits<TwoFrameGroup>::Expmap(eta, B);
 +  return B;
-+}
-+
-+void TFGInEKF::updateWithReset(const gtsam::Vector& prediction,
-+                               const gtsam::Matrix& H, const gtsam::Vector& z,
-+                               const gtsam::Matrix& R) {
-+  const TwoFrameGroup prior = this->state();
-+  this->updateWithVector(prediction, H, z, R, /*performReset=*/false);
-+  const TangentVector eta =
-+      gtsam::traits<TwoFrameGroup>::Local(prior, this->state());
-+  const Jacobian B = resetJacobian(eta);
-+  this->P_ = B * this->P_ * B.transpose();
 +}
 +
 +TFGInEKF::TangentVector TFGInEKF::errorStateVector(
@@ -102551,7 +103015,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}  // namespace gtsam
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam_unstable/navigation/TFGInEKF.h
-@@ -0,0 +1,260 @@
+@@ -0,0 +1,254 @@
 +/* ----------------------------------------------------------------------------
 +
 + * GTSAM Copyright 2010, Georgia Tech Research Corporation,
@@ -102802,12 +103266,6 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +   * TGEqF::resetMatrix.
 +   */
 +  static Jacobian resetJacobian(const TangentVector& eta);
-+
-+ private:
-+  /// Kalman update in the current chart followed by the covariance reset
-+  /// P <- B P B^T with B = resetJacobian(eta).
-+  void updateWithReset(const gtsam::Vector& prediction, const gtsam::Matrix& H,
-+                       const gtsam::Vector& z, const gtsam::Matrix& R);
 +};
 +
 +}  // namespace tfg
@@ -108273,7 +108731,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 \ No newline at end of file
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam_unstable/navigation/tests/testMEKF.cpp
-@@ -0,0 +1,575 @@
+@@ -0,0 +1,569 @@
 +/**
 + * @file  testMEKF.cpp
 + * @brief Integration tests for the MEKF wrapper (predict +
@@ -108709,8 +109167,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +      assert_equal((Matrix)numerical, (Matrix)MEKF::resetJacobian(eta), 1e-8));
 +}
 +
-+/// One measurement update from rotatedState() and correlatedPrior(), run by the
-+/// filter and, with the reset skipped, by the base ManifoldEKF.
++/// Compare a filter update with an independent Joseph covariance and H2 reset.
 +struct ResetCheck {
 +  bool same_state;      // both reach the same corrected estimate
 +  Vector15 eta;         // the correction the update applied
@@ -108719,34 +109176,35 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  Cov15 filtered;       // the covariance the filter ships
 +};
 +
-+ResetCheck resetCheck(
-+    const std::function<void(MEKF&)>& update,
-+    const std::function<void(gtsam::ManifoldEKF<MEKFState>&)>& baseUpdate) {
++ResetCheck resetCheck(const std::function<void(MEKF&)>& update,
++                      const Vector& prediction, const Matrix& H,
++                      const Vector& z, const Matrix& R) {
 +  const MEKFState X0 = rotatedState();
-+  MEKF ekf(X0, correlatedPrior());
-+  update(ekf);
-+  gtsam::ManifoldEKF<MEKFState> base(X0, correlatedPrior());
-+  baseUpdate(base);
-+
-+  const Vector15 eta = traits<MEKFState>::Local(X0, base.state());
++  const Cov15 prior = correlatedPrior();
++  const Matrix gain =
++      prior * H.transpose() * (H * prior * H.transpose() + R).inverse();
++  const Vector15 eta = gain * (z - prediction);
++  const MEKFState corrected = traits<MEKFState>::Retract(X0, eta);
++  const Cov15 residualJacobian = Cov15::Identity() - gain * H;
++  const Cov15 posterior =
++      residualJacobian * prior * residualJacobian.transpose() +
++      gain * R * gain.transpose();
 +  const Cov15 B = MEKF::resetJacobian(eta);
-+  return {traits<MEKFState>::Equals(base.state(), ekf.state(), 1e-12), eta,
-+          base.covariance(), B * base.covariance() * B.transpose(),
-+          ekf.covariance()};
++  MEKF ekf(X0, prior);
++  update(ekf);
++  return {traits<MEKFState>::Equals(corrected, ekf.state(), 1e-12), eta,
++          posterior, B * posterior * B.transpose(), ekf.covariance()};
 +}
 +
 +// A position update transports the Joseph-updated covariance by the reset
-+// Jacobian of the applied correction, unlike the untransported base update.
++// Jacobian of the applied correction, exactly once.
 +TEST(MEKF, PositionUpdateAppliesCovarianceReset) {
 +  const Eigen::Vector3d fix(1.6, 1.5, -2.6);
 +  const Cov3 R_pos = Cov3::Identity() * 0.01;
 +  const ResetCheck c =
 +      resetCheck([&](MEKF& ekf) { ekf.updatePosition(fix, R_pos); },
-+                 [&](gtsam::ManifoldEKF<MEKFState>& base) {
-+                   base.updateWithVector(PositionOutput::predict(base.state()),
-+                                         PositionOutput::jacobian(), fix, R_pos,
-+                                         /*performReset=*/false);
-+                 });
++                 PositionOutput::predict(rotatedState()),
++                 PositionOutput::jacobian(), fix, R_pos);
 +
 +  EXPECT(c.same_state);
 +  EXPECT(c.eta.head<3>().norm() > 1e-3);  // the fix corrected attitude
@@ -108758,13 +109216,10 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +TEST(MEKF, DvlUpdateAppliesCovarianceReset) {
 +  const Eigen::Vector3d z_dvl(0.8, -0.5, 0.3);
 +  const Cov3 R_dvl = Cov3::Identity() * 0.01;
-+  const ResetCheck c = resetCheck(
-+      [&](MEKF& ekf) { ekf.updateDvl(z_dvl, R_dvl); },
-+      [&](gtsam::ManifoldEKF<MEKFState>& base) {
-+        base.updateWithVector(BodyVelocityOutput::predict(base.state()),
-+                              BodyVelocityOutput::jacobian(base.state()), z_dvl,
-+                              R_dvl, /*performReset=*/false);
-+      });
++  const ResetCheck c =
++      resetCheck([&](MEKF& ekf) { ekf.updateDvl(z_dvl, R_dvl); },
++                 BodyVelocityOutput::predict(rotatedState()),
++                 BodyVelocityOutput::jacobian(rotatedState()), z_dvl, R_dvl);
 +
 +  EXPECT(c.same_state);
 +  EXPECT(c.eta.head<3>().norm() > 1e-3);
@@ -108779,13 +109234,10 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  const double z_depth = -2.6;
 +  MEKF::Covariance1 R_depth;
 +  R_depth(0, 0) = 0.01;
-+  const ResetCheck c = resetCheck(
-+      [&](MEKF& ekf) { ekf.updateDepthDirect(z_depth, R_depth); },
-+      [&](gtsam::ManifoldEKF<MEKFState>& base) {
-+        base.updateWithVector(Vector1{DepthOutput::predict(base.state())},
-+                              DepthOutput::jacobian(), Vector1{z_depth},
-+                              R_depth, /*performReset=*/false);
-+      });
++  const ResetCheck c =
++      resetCheck([&](MEKF& ekf) { ekf.updateDepthDirect(z_depth, R_depth); },
++                 Vector1{DepthOutput::predict(rotatedState())},
++                 DepthOutput::jacobian(), Vector1{z_depth}, R_depth);
 +
 +  EXPECT(c.same_state);
 +  EXPECT(c.eta.head<3>().norm() > 1e-3);
@@ -109224,7 +109676,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam_unstable/navigation/tests/testMEKFState.cpp
-@@ -0,0 +1,175 @@
+@@ -0,0 +1,200 @@
 +/**
 + * @file  testMEKFState.cpp
 + * @brief Unit tests for the MEKFState manifold (Retract/Local, identity).
@@ -109234,6 +109686,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 + */
 +#include <CppUnitLite/TestHarness.h>
 +#include <gtsam/base/TestableAssertions.h>
++#include <gtsam/base/numericalDerivative.h>
 +#include <gtsam_unstable/navigation/MEKFGeometry.h>
 +
 +using namespace gtsam::mekf;
@@ -109355,6 +109808,30 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  d.segment<3>(0) = dtheta;
 +  MEKFState r = traits<MEKFState>::Retract(xi, d);
 +  EXPECT(r.R.equals(R0 * Rot3::Expmap(dtheta), kTol));
++}
++
++// Retraction Jacobians agree with independent finite differences in both
++// inputs.
++TEST(MEKFState, RetractJacobians) {
++  const MEKFState state(Rot3::RzRyRx(0.3, -0.2, 0.5), Vector3{0.3, 0.1, -0.4},
++                        Vector3{1.0, -2.0, 0.5}, Vector3{0.1, -0.1, 0.05},
++                        Vector3{-0.2, 0.3, 0.0});
++  Tangent increment;
++  increment << 0.2, -0.1, 0.3, 0.1, 0.2, -0.1, 0.5, 0.4, -0.3, 0.01, -0.02,
++      0.03, 0.05, -0.04, 0.02;
++  auto retract = [](const MEKFState& origin, const Tangent& delta) {
++    return traits<MEKFState>::Retract(origin, delta);
++  };
++  MEKFState::Jacobian H1, H2;
++  const MEKFState corrected =
++      traits<MEKFState>::Retract(state, increment, H1, H2);
++  EXPECT(traits<MEKFState>::Equals(corrected, retract(state, increment), kTol));
++  EXPECT(assert_equal(numericalDerivative21<MEKFState, MEKFState, Tangent>(
++                          retract, state, increment),
++                      H1, 1e-8));
++  EXPECT(assert_equal(numericalDerivative22<MEKFState, MEKFState, Tangent>(
++                          retract, state, increment),
++                      H2, 1e-8));
 +}
 +
 +// Local(ref, Retract(ref, delta)) == delta at the identity origin.
@@ -109496,7 +109973,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam_unstable/navigation/tests/testTFGGroup.cpp
-@@ -0,0 +1,288 @@
+@@ -0,0 +1,313 @@
 +/**
 + * @file  testTFGGroup.cpp
 + * @brief Unit tests for the Two-Frames Group G_TF = SO(3) |x (R^6 + R^6).
@@ -109691,6 +110168,31 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +// Retract / Local round-trip
 +// ---------------------------------------------------------------------------
 +
++// Retraction Jacobians agree with independent finite differences in both
++// inputs.
++TEST(TwoFrameGroup, RetractJacobians) {
++  const TwoFrameGroup state = makeX();
++  Vec15 increment;
++  increment << 0.2, -0.1, 0.3, 0.1, 0.2, -0.1, 0.5, 0.4, -0.3, 0.01, -0.02,
++      0.03, 0.05, -0.04, 0.02;
++  auto retract = [](const TwoFrameGroup& origin, const Vec15& delta) {
++    return traits<TwoFrameGroup>::Retract(origin, delta);
++  };
++  TwoFrameGroup::Jacobian H1, H2;
++  const TwoFrameGroup corrected =
++      traits<TwoFrameGroup>::Retract(state, increment, H1, H2);
++  EXPECT(traits<TwoFrameGroup>::Equals(corrected, retract(state, increment),
++                                       kTol));
++  EXPECT(
++      assert_equal(numericalDerivative21<TwoFrameGroup, TwoFrameGroup, Vec15>(
++                       retract, state, increment),
++                   H1, 1e-8));
++  EXPECT(
++      assert_equal(numericalDerivative22<TwoFrameGroup, TwoFrameGroup, Vec15>(
++                       retract, state, increment),
++                   H2, 1e-8));
++}
++
 +TEST(TwoFrameGroup, RetractLocalFromIdentity) {
 +  Vec15 d;
 +  d << 0.05, -0.1, 0.03, 0.2, -0.3, 0.1, -0.1, 0.2, -0.05, 0.01, 0.02, -0.01,
@@ -109787,7 +110289,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam_unstable/navigation/tests/testTFGInEKF.cpp
-@@ -0,0 +1,973 @@
+@@ -0,0 +1,959 @@
 +/**
 + * @file  testTFGInEKF.cpp
 + * @brief Integration tests for the TFG-IEKF wrapper (predict + position
@@ -110543,8 +111045,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +                      1e-8));
 +}
 +
-+/// One measurement update from rotatedState() and correlatedPrior(), run by the
-+/// filter and, with the reset skipped, by the base InvariantEKF.
++/// Compare a filter update with an independent Joseph covariance and H2 reset.
 +struct ResetCheck {
 +  bool same_state;      // both reach the same corrected estimate
 +  Vector15 eta;         // the correction the update applied
@@ -110553,43 +111054,37 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  Cov15 filtered;       // the covariance the filter ships
 +};
 +
-+ResetCheck resetCheck(
-+    const std::function<void(TFGInEKF&)>& update,
-+    const std::function<void(gtsam::InvariantEKF<TwoFrameGroup>&)>&
-+        baseUpdate) {
++ResetCheck resetCheck(const std::function<void(TFGInEKF&)>& update,
++                      const Vector& prediction, const Matrix& H,
++                      const Vector& z, const Matrix& R) {
 +  const TwoFrameGroup X0 = rotatedState();
-+  TFGInEKF ekf(X0, correlatedPrior());
-+  update(ekf);
-+  gtsam::InvariantEKF<TwoFrameGroup> base(X0, correlatedPrior());
-+  baseUpdate(base);
-+
-+  const Vector15 eta = traits<TwoFrameGroup>::Local(X0, base.state());
++  const Cov15 prior = correlatedPrior();
++  const Matrix gain =
++      prior * H.transpose() * (H * prior * H.transpose() + R).inverse();
++  const Vector15 eta = gain * (z - prediction);
++  const TwoFrameGroup corrected = traits<TwoFrameGroup>::Retract(X0, eta);
++  const Cov15 residualJacobian = Cov15::Identity() - gain * H;
++  const Cov15 posterior =
++      residualJacobian * prior * residualJacobian.transpose() +
++      gain * R * gain.transpose();
 +  const Cov15 B = TFGInEKF::resetJacobian(eta);
-+  return {traits<TwoFrameGroup>::Equals(base.state(), ekf.state(), 1e-12), eta,
-+          base.covariance(), B * base.covariance() * B.transpose(),
-+          ekf.covariance()};
-+}
-+
-+/// updatePosition without the reset: body-frame residual and rotated noise.
-+void basePositionUpdate(gtsam::InvariantEKF<TwoFrameGroup>& base,
-+                        const Vector3& pi, const Cov3& R_pos) {
-+  const TwoFrameGroup X = base.state();
-+  const Matrix3 R = X.R.matrix();
-+  base.updateWithVector(PositionOutput::predict(X, pi),
-+                        PositionOutput::jacobian(X, pi), Vector3::Zero(),
-+                        R.transpose() * R_pos * R, /*performReset=*/false);
++  TFGInEKF ekf(X0, prior);
++  update(ekf);
++  return {traits<TwoFrameGroup>::Equals(corrected, ekf.state(), 1e-12), eta,
++          posterior, B * posterior * B.transpose(), ekf.covariance()};
 +}
 +
 +// A position update transports the Joseph-updated covariance by the reset
-+// Jacobian of the applied correction, unlike the untransported base update.
++// Jacobian of the applied correction, exactly once.
 +TEST(TFGInEKF, PositionUpdateAppliesCovarianceReset) {
 +  const Eigen::Vector3d fix(1.6, 1.5, -2.6);
 +  const Cov3 R_pos = Cov3::Identity() * 0.01;
-+  const ResetCheck c =
-+      resetCheck([&](TFGInEKF& ekf) { ekf.updatePosition(fix, R_pos); },
-+                 [&](gtsam::InvariantEKF<TwoFrameGroup>& base) {
-+                   basePositionUpdate(base, fix, R_pos);
-+                 });
++  const TwoFrameGroup prior = rotatedState();
++  const Matrix3 R = prior.R.matrix();
++  const ResetCheck c = resetCheck(
++      [&](TFGInEKF& ekf) { ekf.updatePosition(fix, R_pos); },
++      PositionOutput::predict(prior, fix), PositionOutput::jacobian(prior, fix),
++      Vector3::Zero(), R.transpose() * R_pos * R);
 +
 +  EXPECT(c.same_state);
 +  EXPECT(c.eta.head<3>().norm() > 1e-3);  // the fix corrected attitude
@@ -110601,13 +111096,10 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +TEST(TFGInEKF, DvlUpdateAppliesCovarianceReset) {
 +  const Eigen::Vector3d z_dvl(0.8, -0.5, 0.3);
 +  const Cov3 R_dvl = Cov3::Identity() * 0.01;
-+  const ResetCheck c = resetCheck(
-+      [&](TFGInEKF& ekf) { ekf.updateDvl(z_dvl, R_dvl); },
-+      [&](gtsam::InvariantEKF<TwoFrameGroup>& base) {
-+        base.updateWithVector(BodyVelocityOutput::predict(base.state()),
-+                              BodyVelocityOutput::jacobian(base.state()), z_dvl,
-+                              R_dvl, /*performReset=*/false);
-+      });
++  const ResetCheck c =
++      resetCheck([&](TFGInEKF& ekf) { ekf.updateDvl(z_dvl, R_dvl); },
++                 BodyVelocityOutput::predict(rotatedState()),
++                 BodyVelocityOutput::jacobian(rotatedState()), z_dvl, R_dvl);
 +
 +  EXPECT(c.same_state);
 +  EXPECT(c.eta.head<3>().norm() > 1e-3);
@@ -110625,12 +111117,8 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  R_depth(0, 0) = 0.01;
 +  const ResetCheck c = resetCheck(
 +      [&](TFGInEKF& ekf) { ekf.updateDepthDirect(z_depth, R_depth); },
-+      [&](gtsam::InvariantEKF<TwoFrameGroup>& base) {
-+        const TwoFrameGroup X = base.state();
-+        base.updateWithVector(Vector1{DepthOutput::predict(X)},
-+                              DepthOutput::jacobian(X), Vector1{z_depth},
-+                              R_depth, /*performReset=*/false);
-+      });
++      Vector1{DepthOutput::predict(rotatedState())},
++      DepthOutput::jacobian(rotatedState()), Vector1{z_depth}, R_depth);
 +
 +  EXPECT(c.same_state);
 +  EXPECT(c.eta.head<3>().norm() > 1e-3);
@@ -158613,6 +159101,2117 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    }
   ],
   "metadata": {
+--- gtsam-no-tbb-4.3.0.orig/python/gtsam/examples/navigation/Gal3ImuNEESReset.ipynb
++++ gtsam-no-tbb-4.3.0/python/gtsam/examples/navigation/Gal3ImuNEESReset.ipynb
+@@ -4,18 +4,51 @@
+       "cell_type": "markdown",
+       "metadata": {},
+       "source": [
+-        "# Gal3 IMU EKF: NEES With vs. Without Reset\n",
++        "# Gal3 IMU EKF: Covariance recentering and NEES\n",
+         "\n",
+-        "This notebook compares NEES (Normalized Estimation Error Squared) for the Gal3 IMU EKF when the measurement update **does** and **does not** perform the reset (covariance transport) step.\n",
++        "This notebook compares covariance consistency with and without recentering after a measurement correction. NEES (Normalized Estimation Error Squared) measures the estimation error relative to the reported covariance.\n",
+         "\n",
+-        "We keep the setup simple and focus on the impact of the `performReset` flag in `updateWithVector`.\n"
++        "`updateWithVector()` always injects the correction and recenters covariance. The comparison deliberately constructs an untransported posterior in Python to illustrate the effect of omitting this step; it is an experimental baseline rather than a supported filter update.\n",
++        "\n",
++        "The interactive Plotly figures require an internet connection.\n"
++      ],
++      "id": "gal3_nees_reset_introduction"
++    },
++    {
++      "cell_type": "markdown",
++      "id": "gal3_nees_reset_copyright",
++      "metadata": {
++        "tags": [
++          "remove-cell"
++        ]
++      },
++      "source": [
++        "GTSAM Copyright 2010-2026, Georgia Tech Research Corporation,\n",
++        "Atlanta, Georgia 30332-0415\n",
++        "All Rights Reserved\n",
++        "\n",
++        "Authors: Frank Dellaert, et al. (see THANKS for the full author list)\n",
++        "\n",
++        "See LICENSE for the license information"
+       ]
+     },
+     {
+-      "cell_type": "code",
+-      "execution_count": 1,
+-      "id": "python_gtsam_examples_gal3imuneesreset__9343b3c0",
++      "cell_type": "markdown",
++      "id": "gal3_nees_reset_colab_badge",
+       "metadata": {},
++      "source": [
++        "<a href=\"https://colab.research.google.com/github/borglab/gtsam/blob/develop/python/gtsam/examples/navigation/Gal3ImuNEESReset.ipynb\" target=\"_parent\"><img src=\"https://colab.research.google.com/assets/colab-badge.svg\" alt=\"Open In Colab\"/></a>"
++      ]
++    },
++    {
++      "cell_type": "code",
++      "id": "gal3_nees_reset_installation",
++      "metadata": {
++        "tags": [
++          "remove-cell"
++        ]
++      },
++      "execution_count": null,
+       "outputs": [],
+       "source": [
+         "# Install GTSAM from pip if running in Google Colab\n",
+@@ -23,8 +56,16 @@
+         "    import google.colab  # type: ignore\n",
+         "    %pip install --quiet gtsam-develop\n",
+         "except Exception:\n",
+-        "    pass  # Not in Colab\n",
+-        "\n",
++        "    pass  # Not in Colab"
++      ]
++    },
++    {
++      "cell_type": "code",
++      "execution_count": null,
++      "id": "python_gtsam_examples_gal3imuneesreset__9343b3c0",
++      "metadata": {},
++      "outputs": [],
++      "source": [
+         "import numpy as np\n",
+         "import plotly.graph_objects as go\n",
+         "\n",
+@@ -53,7 +94,7 @@
+     },
+     {
+       "cell_type": "code",
+-      "execution_count": 2,
++      "execution_count": null,
+       "id": "python_gtsam_examples_gal3imuneesreset__9123d34f",
+       "metadata": {},
+       "outputs": [],
+@@ -73,7 +114,7 @@
+     },
+     {
+       "cell_type": "code",
+-      "execution_count": 3,
++      "execution_count": null,
+       "id": "python_gtsam_examples_gal3imuneesreset__e3b400b9",
+       "metadata": {},
+       "outputs": [],
+@@ -110,7 +151,7 @@
+     },
+     {
+       "cell_type": "code",
+-      "execution_count": 4,
++      "execution_count": null,
+       "id": "python_gtsam_examples_gal3imuneesreset__ce1ed85c",
+       "metadata": {
+         "tags": [
+@@ -119,7 +160,7 @@
+       },
+       "outputs": [],
+       "source": [
+-        "def run_one_filter(times, params, X0, P0, R, measurements, true_states, perform_reset):\n",
++        "def run_one_filter(times, params, X0, P0, R, measurements, true_states, transport_covariance):\n",
+         "    \"\"\"Run one EKF filter over the given measurements and return NEES values.\"\"\"\n",
+         "    nees_vals = np.zeros(len(times))\n",
+         "    ekf = gtsam.Gal3ImuEKF(X0, P0, params)\n",
+@@ -133,7 +174,23 @@
+         "            predicted_position = ekf.state().position()\n",
+         "            H = measurements[k][\"H\"]\n",
+         "            z = measurements[k][\"z\"]\n",
+-        "            ekf.updateWithVector(predicted_position, H, z, R, perform_reset)\n",
++        "            if transport_covariance:\n",
++        "                ekf.updateWithVector(predicted_position, H, z, R)\n",
++        "            else:\n",
++        "                # Deliberately skip recentering only for this comparison.\n",
++        "                prior_covariance = np.asarray(ekf.covariance())\n",
++        "                gain = np.linalg.solve(\n",
++        "                    H @ prior_covariance @ H.T + R, H @ prior_covariance\n",
++        "                ).T\n",
++        "                correction = gain @ (z - predicted_position)\n",
++        "                residual_jacobian = np.eye(prior_covariance.shape[0]) - gain @ H\n",
++        "                posterior_covariance = (\n",
++        "                    residual_jacobian @ prior_covariance @ residual_jacobian.T\n",
++        "                    + gain @ R @ gain.T\n",
++        "                )\n",
++        "                ekf = gtsam.Gal3ImuEKF(\n",
++        "                    ekf.state().retract(correction), posterior_covariance, params\n",
++        "                )\n",
+         "\n",
+         "        X_true = true_states[k]\n",
+         "        err = ekf.state().localCoordinates(X_true)\n",
+@@ -189,7 +246,7 @@
+     },
+     {
+       "cell_type": "code",
+-      "execution_count": 5,
++      "execution_count": null,
+       "id": "python_gtsam_examples_gal3imuneesreset__4973d2b3",
+       "metadata": {},
+       "outputs": [],
+@@ -223,1940 +280,10 @@
+     },
+     {
+       "cell_type": "code",
+-      "execution_count": 6,
++      "execution_count": null,
+       "id": "python_gtsam_examples_gal3imuneesreset__cf993f72",
+       "metadata": {},
+-      "outputs": [
+-        {
+-          "data": {
+-            "application/vnd.plotly.v1+json": {
+-              "config": {
+-                "plotlyServerURL": "https://plot.ly"
+-              },
+-              "data": [
+-                {
+-                  "line": {
+-                    "color": "#0fae66"
+-                  },
+-                  "name": "With reset",
+-                  "type": "scatter",
+-                  "x": {
+-                    "bdata": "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",
+-                    "dtype": "f8"
+-                  },
+-                  "y": {
+-                    "bdata": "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",
+-                    "dtype": "f8"
+-                  }
+-                },
+-                {
+-                  "line": {
+-                    "color": "#d62728"
+-                  },
+-                  "name": "Without reset",
+-                  "type": "scatter",
+-                  "x": {
+-                    "bdata": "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",
+-                    "dtype": "f8"
+-                  },
+-                  "y": {
+-                    "bdata": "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",
+-                    "dtype": "f8"
+-                  }
+-                },
+-                {
+-                  "line": {
+-                    "color": "black",
+-                    "dash": "dash"
+-                  },
+-                  "name": "Expected NEES (dim)",
+-                  "type": "scatter",
+-                  "x": {
+-                    "bdata": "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",
+-                    "dtype": "f8"
+-                  },
+-                  "y": [
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10,
+-                    10
+-                  ]
+-                }
+-              ],
+-              "layout": {
+-                "template": {
+-                  "data": {
+-                    "bar": [
+-                      {
+-                        "error_x": {
+-                          "color": "#2a3f5f"
+-                        },
+-                        "error_y": {
+-                          "color": "#2a3f5f"
+-                        },
+-                        "marker": {
+-                          "line": {
+-                            "color": "#E5ECF6",
+-                            "width": 0.5
+-                          },
+-                          "pattern": {
+-                            "fillmode": "overlay",
+-                            "size": 10,
+-                            "solidity": 0.2
+-                          }
+-                        },
+-                        "type": "bar"
+-                      }
+-                    ],
+-                    "barpolar": [
+-                      {
+-                        "marker": {
+-                          "line": {
+-                            "color": "#E5ECF6",
+-                            "width": 0.5
+-                          },
+-                          "pattern": {
+-                            "fillmode": "overlay",
+-                            "size": 10,
+-                            "solidity": 0.2
+-                          }
+-                        },
+-                        "type": "barpolar"
+-                      }
+-                    ],
+-                    "carpet": [
+-                      {
+-                        "aaxis": {
+-                          "endlinecolor": "#2a3f5f",
+-                          "gridcolor": "white",
+-                          "linecolor": "white",
+-                          "minorgridcolor": "white",
+-                          "startlinecolor": "#2a3f5f"
+-                        },
+-                        "baxis": {
+-                          "endlinecolor": "#2a3f5f",
+-                          "gridcolor": "white",
+-                          "linecolor": "white",
+-                          "minorgridcolor": "white",
+-                          "startlinecolor": "#2a3f5f"
+-                        },
+-                        "type": "carpet"
+-                      }
+-                    ],
+-                    "choropleth": [
+-                      {
+-                        "colorbar": {
+-                          "outlinewidth": 0,
+-                          "ticks": ""
+-                        },
+-                        "type": "choropleth"
+-                      }
+-                    ],
+-                    "contour": [
+-                      {
+-                        "colorbar": {
+-                          "outlinewidth": 0,
+-                          "ticks": ""
+-                        },
+-                        "colorscale": [
+-                          [
+-                            0,
+-                            "#0d0887"
+-                          ],
+-                          [
+-                            0.1111111111111111,
+-                            "#46039f"
+-                          ],
+-                          [
+-                            0.2222222222222222,
+-                            "#7201a8"
+-                          ],
+-                          [
+-                            0.3333333333333333,
+-                            "#9c179e"
+-                          ],
+-                          [
+-                            0.4444444444444444,
+-                            "#bd3786"
+-                          ],
+-                          [
+-                            0.5555555555555556,
+-                            "#d8576b"
+-                          ],
+-                          [
+-                            0.6666666666666666,
+-                            "#ed7953"
+-                          ],
+-                          [
+-                            0.7777777777777778,
+-                            "#fb9f3a"
+-                          ],
+-                          [
+-                            0.8888888888888888,
+-                            "#fdca26"
+-                          ],
+-                          [
+-                            1,
+-                            "#f0f921"
+-                          ]
+-                        ],
+-                        "type": "contour"
+-                      }
+-                    ],
+-                    "contourcarpet": [
+-                      {
+-                        "colorbar": {
+-                          "outlinewidth": 0,
+-                          "ticks": ""
+-                        },
+-                        "type": "contourcarpet"
+-                      }
+-                    ],
+-                    "heatmap": [
+-                      {
+-                        "colorbar": {
+-                          "outlinewidth": 0,
+-                          "ticks": ""
+-                        },
+-                        "colorscale": [
+-                          [
+-                            0,
+-                            "#0d0887"
+-                          ],
+-                          [
+-                            0.1111111111111111,
+-                            "#46039f"
+-                          ],
+-                          [
+-                            0.2222222222222222,
+-                            "#7201a8"
+-                          ],
+-                          [
+-                            0.3333333333333333,
+-                            "#9c179e"
+-                          ],
+-                          [
+-                            0.4444444444444444,
+-                            "#bd3786"
+-                          ],
+-                          [
+-                            0.5555555555555556,
+-                            "#d8576b"
+-                          ],
+-                          [
+-                            0.6666666666666666,
+-                            "#ed7953"
+-                          ],
+-                          [
+-                            0.7777777777777778,
+-                            "#fb9f3a"
+-                          ],
+-                          [
+-                            0.8888888888888888,
+-                            "#fdca26"
+-                          ],
+-                          [
+-                            1,
+-                            "#f0f921"
+-                          ]
+-                        ],
+-                        "type": "heatmap"
+-                      }
+-                    ],
+-                    "histogram": [
+-                      {
+-                        "marker": {
+-                          "pattern": {
+-                            "fillmode": "overlay",
+-                            "size": 10,
+-                            "solidity": 0.2
+-                          }
+-                        },
+-                        "type": "histogram"
+-                      }
+-                    ],
+-                    "histogram2d": [
+-                      {
+-                        "colorbar": {
+-                          "outlinewidth": 0,
+-                          "ticks": ""
+-                        },
+-                        "colorscale": [
+-                          [
+-                            0,
+-                            "#0d0887"
+-                          ],
+-                          [
+-                            0.1111111111111111,
+-                            "#46039f"
+-                          ],
+-                          [
+-                            0.2222222222222222,
+-                            "#7201a8"
+-                          ],
+-                          [
+-                            0.3333333333333333,
+-                            "#9c179e"
+-                          ],
+-                          [
+-                            0.4444444444444444,
+-                            "#bd3786"
+-                          ],
+-                          [
+-                            0.5555555555555556,
+-                            "#d8576b"
+-                          ],
+-                          [
+-                            0.6666666666666666,
+-                            "#ed7953"
+-                          ],
+-                          [
+-                            0.7777777777777778,
+-                            "#fb9f3a"
+-                          ],
+-                          [
+-                            0.8888888888888888,
+-                            "#fdca26"
+-                          ],
+-                          [
+-                            1,
+-                            "#f0f921"
+-                          ]
+-                        ],
+-                        "type": "histogram2d"
+-                      }
+-                    ],
+-                    "histogram2dcontour": [
+-                      {
+-                        "colorbar": {
+-                          "outlinewidth": 0,
+-                          "ticks": ""
+-                        },
+-                        "colorscale": [
+-                          [
+-                            0,
+-                            "#0d0887"
+-                          ],
+-                          [
+-                            0.1111111111111111,
+-                            "#46039f"
+-                          ],
+-                          [
+-                            0.2222222222222222,
+-                            "#7201a8"
+-                          ],
+-                          [
+-                            0.3333333333333333,
+-                            "#9c179e"
+-                          ],
+-                          [
+-                            0.4444444444444444,
+-                            "#bd3786"
+-                          ],
+-                          [
+-                            0.5555555555555556,
+-                            "#d8576b"
+-                          ],
+-                          [
+-                            0.6666666666666666,
+-                            "#ed7953"
+-                          ],
+-                          [
+-                            0.7777777777777778,
+-                            "#fb9f3a"
+-                          ],
+-                          [
+-                            0.8888888888888888,
+-                            "#fdca26"
+-                          ],
+-                          [
+-                            1,
+-                            "#f0f921"
+-                          ]
+-                        ],
+-                        "type": "histogram2dcontour"
+-                      }
+-                    ],
+-                    "mesh3d": [
+-                      {
+-                        "colorbar": {
+-                          "outlinewidth": 0,
+-                          "ticks": ""
+-                        },
+-                        "type": "mesh3d"
+-                      }
+-                    ],
+-                    "parcoords": [
+-                      {
+-                        "line": {
+-                          "colorbar": {
+-                            "outlinewidth": 0,
+-                            "ticks": ""
+-                          }
+-                        },
+-                        "type": "parcoords"
+-                      }
+-                    ],
+-                    "pie": [
+-                      {
+-                        "automargin": true,
+-                        "type": "pie"
+-                      }
+-                    ],
+-                    "scatter": [
+-                      {
+-                        "fillpattern": {
+-                          "fillmode": "overlay",
+-                          "size": 10,
+-                          "solidity": 0.2
+-                        },
+-                        "type": "scatter"
+-                      }
+-                    ],
+-                    "scatter3d": [
+-                      {
+-                        "line": {
+-                          "colorbar": {
+-                            "outlinewidth": 0,
+-                            "ticks": ""
+-                          }
+-                        },
+-                        "marker": {
+-                          "colorbar": {
+-                            "outlinewidth": 0,
+-                            "ticks": ""
+-                          }
+-                        },
+-                        "type": "scatter3d"
+-                      }
+-                    ],
+-                    "scattercarpet": [
+-                      {
+-                        "marker": {
+-                          "colorbar": {
+-                            "outlinewidth": 0,
+-                            "ticks": ""
+-                          }
+-                        },
+-                        "type": "scattercarpet"
+-                      }
+-                    ],
+-                    "scattergeo": [
+-                      {
+-                        "marker": {
+-                          "colorbar": {
+-                            "outlinewidth": 0,
+-                            "ticks": ""
+-                          }
+-                        },
+-                        "type": "scattergeo"
+-                      }
+-                    ],
+-                    "scattergl": [
+-                      {
+-                        "marker": {
+-                          "colorbar": {
+-                            "outlinewidth": 0,
+-                            "ticks": ""
+-                          }
+-                        },
+-                        "type": "scattergl"
+-                      }
+-                    ],
+-                    "scattermap": [
+-                      {
+-                        "marker": {
+-                          "colorbar": {
+-                            "outlinewidth": 0,
+-                            "ticks": ""
+-                          }
+-                        },
+-                        "type": "scattermap"
+-                      }
+-                    ],
+-                    "scattermapbox": [
+-                      {
+-                        "marker": {
+-                          "colorbar": {
+-                            "outlinewidth": 0,
+-                            "ticks": ""
+-                          }
+-                        },
+-                        "type": "scattermapbox"
+-                      }
+-                    ],
+-                    "scatterpolar": [
+-                      {
+-                        "marker": {
+-                          "colorbar": {
+-                            "outlinewidth": 0,
+-                            "ticks": ""
+-                          }
+-                        },
+-                        "type": "scatterpolar"
+-                      }
+-                    ],
+-                    "scatterpolargl": [
+-                      {
+-                        "marker": {
+-                          "colorbar": {
+-                            "outlinewidth": 0,
+-                            "ticks": ""
+-                          }
+-                        },
+-                        "type": "scatterpolargl"
+-                      }
+-                    ],
+-                    "scatterternary": [
+-                      {
+-                        "marker": {
+-                          "colorbar": {
+-                            "outlinewidth": 0,
+-                            "ticks": ""
+-                          }
+-                        },
+-                        "type": "scatterternary"
+-                      }
+-                    ],
+-                    "surface": [
+-                      {
+-                        "colorbar": {
+-                          "outlinewidth": 0,
+-                          "ticks": ""
+-                        },
+-                        "colorscale": [
+-                          [
+-                            0,
+-                            "#0d0887"
+-                          ],
+-                          [
+-                            0.1111111111111111,
+-                            "#46039f"
+-                          ],
+-                          [
+-                            0.2222222222222222,
+-                            "#7201a8"
+-                          ],
+-                          [
+-                            0.3333333333333333,
+-                            "#9c179e"
+-                          ],
+-                          [
+-                            0.4444444444444444,
+-                            "#bd3786"
+-                          ],
+-                          [
+-                            0.5555555555555556,
+-                            "#d8576b"
+-                          ],
+-                          [
+-                            0.6666666666666666,
+-                            "#ed7953"
+-                          ],
+-                          [
+-                            0.7777777777777778,
+-                            "#fb9f3a"
+-                          ],
+-                          [
+-                            0.8888888888888888,
+-                            "#fdca26"
+-                          ],
+-                          [
+-                            1,
+-                            "#f0f921"
+-                          ]
+-                        ],
+-                        "type": "surface"
+-                      }
+-                    ],
+-                    "table": [
+-                      {
+-                        "cells": {
+-                          "fill": {
+-                            "color": "#EBF0F8"
+-                          },
+-                          "line": {
+-                            "color": "white"
+-                          }
+-                        },
+-                        "header": {
+-                          "fill": {
+-                            "color": "#C8D4E3"
+-                          },
+-                          "line": {
+-                            "color": "white"
+-                          }
+-                        },
+-                        "type": "table"
+-                      }
+-                    ]
+-                  },
+-                  "layout": {
+-                    "annotationdefaults": {
+-                      "arrowcolor": "#2a3f5f",
+-                      "arrowhead": 0,
+-                      "arrowwidth": 1
+-                    },
+-                    "autotypenumbers": "strict",
+-                    "coloraxis": {
+-                      "colorbar": {
+-                        "outlinewidth": 0,
+-                        "ticks": ""
+-                      }
+-                    },
+-                    "colorscale": {
+-                      "diverging": [
+-                        [
+-                          0,
+-                          "#8e0152"
+-                        ],
+-                        [
+-                          0.1,
+-                          "#c51b7d"
+-                        ],
+-                        [
+-                          0.2,
+-                          "#de77ae"
+-                        ],
+-                        [
+-                          0.3,
+-                          "#f1b6da"
+-                        ],
+-                        [
+-                          0.4,
+-                          "#fde0ef"
+-                        ],
+-                        [
+-                          0.5,
+-                          "#f7f7f7"
+-                        ],
+-                        [
+-                          0.6,
+-                          "#e6f5d0"
+-                        ],
+-                        [
+-                          0.7,
+-                          "#b8e186"
+-                        ],
+-                        [
+-                          0.8,
+-                          "#7fbc41"
+-                        ],
+-                        [
+-                          0.9,
+-                          "#4d9221"
+-                        ],
+-                        [
+-                          1,
+-                          "#276419"
+-                        ]
+-                      ],
+-                      "sequential": [
+-                        [
+-                          0,
+-                          "#0d0887"
+-                        ],
+-                        [
+-                          0.1111111111111111,
+-                          "#46039f"
+-                        ],
+-                        [
+-                          0.2222222222222222,
+-                          "#7201a8"
+-                        ],
+-                        [
+-                          0.3333333333333333,
+-                          "#9c179e"
+-                        ],
+-                        [
+-                          0.4444444444444444,
+-                          "#bd3786"
+-                        ],
+-                        [
+-                          0.5555555555555556,
+-                          "#d8576b"
+-                        ],
+-                        [
+-                          0.6666666666666666,
+-                          "#ed7953"
+-                        ],
+-                        [
+-                          0.7777777777777778,
+-                          "#fb9f3a"
+-                        ],
+-                        [
+-                          0.8888888888888888,
+-                          "#fdca26"
+-                        ],
+-                        [
+-                          1,
+-                          "#f0f921"
+-                        ]
+-                      ],
+-                      "sequentialminus": [
+-                        [
+-                          0,
+-                          "#0d0887"
+-                        ],
+-                        [
+-                          0.1111111111111111,
+-                          "#46039f"
+-                        ],
+-                        [
+-                          0.2222222222222222,
+-                          "#7201a8"
+-                        ],
+-                        [
+-                          0.3333333333333333,
+-                          "#9c179e"
+-                        ],
+-                        [
+-                          0.4444444444444444,
+-                          "#bd3786"
+-                        ],
+-                        [
+-                          0.5555555555555556,
+-                          "#d8576b"
+-                        ],
+-                        [
+-                          0.6666666666666666,
+-                          "#ed7953"
+-                        ],
+-                        [
+-                          0.7777777777777778,
+-                          "#fb9f3a"
+-                        ],
+-                        [
+-                          0.8888888888888888,
+-                          "#fdca26"
+-                        ],
+-                        [
+-                          1,
+-                          "#f0f921"
+-                        ]
+-                      ]
+-                    },
+-                    "colorway": [
+-                      "#636efa",
+-                      "#EF553B",
+-                      "#00cc96",
+-                      "#ab63fa",
+-                      "#FFA15A",
+-                      "#19d3f3",
+-                      "#FF6692",
+-                      "#B6E880",
+-                      "#FF97FF",
+-                      "#FECB52"
+-                    ],
+-                    "font": {
+-                      "color": "#2a3f5f"
+-                    },
+-                    "geo": {
+-                      "bgcolor": "white",
+-                      "lakecolor": "white",
+-                      "landcolor": "#E5ECF6",
+-                      "showlakes": true,
+-                      "showland": true,
+-                      "subunitcolor": "white"
+-                    },
+-                    "hoverlabel": {
+-                      "align": "left"
+-                    },
+-                    "hovermode": "closest",
+-                    "mapbox": {
+-                      "style": "light"
+-                    },
+-                    "paper_bgcolor": "white",
+-                    "plot_bgcolor": "#E5ECF6",
+-                    "polar": {
+-                      "angularaxis": {
+-                        "gridcolor": "white",
+-                        "linecolor": "white",
+-                        "ticks": ""
+-                      },
+-                      "bgcolor": "#E5ECF6",
+-                      "radialaxis": {
+-                        "gridcolor": "white",
+-                        "linecolor": "white",
+-                        "ticks": ""
+-                      }
+-                    },
+-                    "scene": {
+-                      "xaxis": {
+-                        "backgroundcolor": "#E5ECF6",
+-                        "gridcolor": "white",
+-                        "gridwidth": 2,
+-                        "linecolor": "white",
+-                        "showbackground": true,
+-                        "ticks": "",
+-                        "zerolinecolor": "white"
+-                      },
+-                      "yaxis": {
+-                        "backgroundcolor": "#E5ECF6",
+-                        "gridcolor": "white",
+-                        "gridwidth": 2,
+-                        "linecolor": "white",
+-                        "showbackground": true,
+-                        "ticks": "",
+-                        "zerolinecolor": "white"
+-                      },
+-                      "zaxis": {
+-                        "backgroundcolor": "#E5ECF6",
+-                        "gridcolor": "white",
+-                        "gridwidth": 2,
+-                        "linecolor": "white",
+-                        "showbackground": true,
+-                        "ticks": "",
+-                        "zerolinecolor": "white"
+-                      }
+-                    },
+-                    "shapedefaults": {
+-                      "line": {
+-                        "color": "#2a3f5f"
+-                      }
+-                    },
+-                    "ternary": {
+-                      "aaxis": {
+-                        "gridcolor": "white",
+-                        "linecolor": "white",
+-                        "ticks": ""
+-                      },
+-                      "baxis": {
+-                        "gridcolor": "white",
+-                        "linecolor": "white",
+-                        "ticks": ""
+-                      },
+-                      "bgcolor": "#E5ECF6",
+-                      "caxis": {
+-                        "gridcolor": "white",
+-                        "linecolor": "white",
+-                        "ticks": ""
+-                      }
+-                    },
+-                    "title": {
+-                      "x": 0.05
+-                    },
+-                    "xaxis": {
+-                      "automargin": true,
+-                      "gridcolor": "white",
+-                      "linecolor": "white",
+-                      "ticks": "",
+-                      "title": {
+-                        "standoff": 15
+-                      },
+-                      "zerolinecolor": "white",
+-                      "zerolinewidth": 2
+-                    },
+-                    "yaxis": {
+-                      "automargin": true,
+-                      "gridcolor": "white",
+-                      "linecolor": "white",
+-                      "ticks": "",
+-                      "title": {
+-                        "standoff": 15
+-                      },
+-                      "zerolinecolor": "white",
+-                      "zerolinewidth": 2
+-                    }
+-                  }
+-                },
+-                "title": {
+-                  "text": "NEES comparison: reset vs. no reset"
+-                },
+-                "xaxis": {
+-                  "title": {
+-                    "text": "Time (s)"
+-                  }
+-                },
+-                "yaxis": {
+-                  "title": {
+-                    "text": "NEES"
+-                  }
+-                }
+-              }
+-            }
+-          },
+-          "metadata": {},
+-          "output_type": "display_data"
+-        }
+-      ],
++      "outputs": [],
+       "source": [
+         "# Plot NEES for both filters\n",
+         "dim = 10  # Gal3 tangent dimension\n",
+@@ -2167,7 +294,7 @@
+         "               line=dict(color='black', dash='dash'))\n",
+         "fig.update_layout(title='NEES comparison: reset vs. no reset',\n",
+         "                 xaxis_title='Time (s)', yaxis_title='NEES')\n",
+-        "fig.show()\n"
++        "fig.show(renderer=\"notebook_connected\")\n"
+       ]
+     },
+     {
+@@ -2191,7 +318,8 @@
+         "**Takeaway.** The reset-enabled filter keeps the covariance aligned with the current tangent space, \n",
+         "leading to a NEES trace that is better behaved and closer to the expected value. Without reset, the \n",
+         "covariance is not transported after retraction, so NEES can become inconsistent over time.\n"
+-      ]
++      ],
++      "id": "gal3_nees_reset_cell_14"
+     }
+   ],
+   "metadata": {
 --- gtsam-no-tbb-4.3.0.orig/python/gtsam/examples/navigation/GaussianProcessWnoaInterpolationSE3.ipynb
 +++ gtsam-no-tbb-4.3.0/python/gtsam/examples/navigation/GaussianProcessWnoaInterpolationSE3.ipynb
 @@ -95,7 +95,7 @@
@@ -169535,6 +172134,80 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
  
  def make_simple_estimator():
+--- /dev/null
++++ gtsam-no-tbb-4.3.0/python/gtsam/tests/test_ManifoldEKF.py
+@@ -0,0 +1,71 @@
++"""Runtime coverage of EKF correction recentering through the Python bridge."""
++
++import unittest
++
++import numpy as np
++
++import gtsam
++
++
++class TestManifoldEKF(unittest.TestCase):
++    def test_rotation_update_recenters_covariance(self):
++        initial_state = gtsam.Rot3.RzRyRx(0.3, -0.2, 0.1)
++        prior_covariance = np.diag([4e-4, 1e-4, 1.8e-3])
++        correction = np.array([0.0, 0.0, 0.2])
++        updated_state = initial_state.retract(correction)
++        step = 1e-5
++        perturbations = np.eye(3) * step
++        transport = np.column_stack([
++            (
++                updated_state.localCoordinates(initial_state.retract(correction + d))
++                - updated_state.localCoordinates(initial_state.retract(correction - d))
++            ) / (2.0 * step)
++            for d in perturbations
++        ])
++        expected_covariance = (
++            transport @ np.diag([4e-4, 1e-4, 9e-4]) @ transport.T
++        )
++
++        for filter_type in (gtsam.ManifoldEKFRot3, gtsam.LieGroupEKFRot3):
++            with self.subTest(filter_type=filter_type):
++                ekf = filter_type(initial_state, prior_covariance)
++                ekf.updateWithVector(
++                    np.zeros(1), np.array([[0.0, 0.0, 1.0]]),
++                    np.array([0.4]), np.array([[1.8e-3]])
++                )
++                self.assertTrue(updated_state.equals(ekf.state(), 1e-12))
++                np.testing.assert_allclose(
++                    ekf.covariance(), expected_covariance, rtol=0.0, atol=1e-10
++                )
++
++    def test_unit_direction_update_uses_numerical_transport(self):
++        initial_state = gtsam.Unit3(0.0, 1.0, 0.0)
++        prior_covariance = np.diag([0.01, 0.04])
++        correction = np.array([0.2, -0.3])
++        updated_state = initial_state.retract(correction)
++        step = 1e-5
++        transport = np.column_stack([
++            (
++                updated_state.localCoordinates(initial_state.retract(correction + d))
++                - updated_state.localCoordinates(initial_state.retract(correction - d))
++            ) / (2.0 * step)
++            for d in np.eye(2) * step
++        ])
++        ekf = gtsam.ManifoldEKFUnit3(initial_state, prior_covariance)
++        ekf.updateWithVector(
++            np.zeros(2), np.eye(2), 2.0 * correction, prior_covariance
++        )
++        self.assertTrue(updated_state.equals(ekf.state(), 1e-12))
++        np.testing.assert_allclose(
++            ekf.covariance(), transport @ (prior_covariance / 2.0) @ transport.T,
++            rtol=0.0, atol=1e-10
++        )
++
++    def test_update_rejects_removed_transport_flag(self):
++        ekf = gtsam.ManifoldEKFRot3(gtsam.Rot3(), np.eye(3))
++        with self.assertRaises(TypeError):
++            ekf.updateWithVector(np.zeros(3), np.eye(3), np.zeros(3), np.eye(3), False)
++
++
++if __name__ == "__main__":
++    unittest.main()
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/python/gtsam/tests/test_NhcFactor.py
 @@ -0,0 +1,104 @@
