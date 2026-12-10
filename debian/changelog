@@ -1,10 +1,24 @@
-gtsam-no-tbb (4.3.0-0ubuntu16~99.gbpdb9876) UNRELEASED; urgency=medium
+gtsam-no-tbb (4.3.0-0ubuntu16~100.gbp3f0891) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @3f089133035e684e89b2ff14b262410b45743c4f **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @db98763f4b1d36f24a6cba500c1b37da380d9447 **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Thu, 10 Dec 2026 02:39:27 +0000
+  [ sohailshk ]
+  * Restore csquared_ when deserializing Tukey and AsymmetricTukey losses
+
+  [ DLuminary ]
+  * Use the QR permutation type for cached Dense QP objectives
+  * Allow gradient roundoff in the active-set stationarity certificate
+
+  [ Frank Dellaert ]
+  * Refine uncertified sparse least-squares solutions with residual QR
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Thu, 10 Dec 2026 05:13:53 +0000
 
 gtsam-no-tbb (4.3.0-0ubuntu16~98.gbp354bf6) resolute; urgency=medium
 
