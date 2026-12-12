@@ -1,10 +1,26 @@
-gtsam (4.3.0-0ubuntu14~93.gbpddeabc) UNRELEASED; urgency=medium
+gtsam (4.3.0-0ubuntu14~94.gbp7f7731) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @7f77311341cc6ca16552fbb97c45916a93f52bbb **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @ddeabcabae4bdcf8c4e58aa9683560674fb453ad **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Thu, 10 Dec 2026 05:16:27 +0000
+  [ dellaert@gmail.com ]
+  * Fix ManifoldEKF posterior covariance transport
+  * Initialize ManifoldEKF fixtures inside tests
+  * Test legged height prior within a local correction
+  * Unify ManifoldEKF correction reset semantics
+  * Migrate MEKF and TFG-InEKF to shared covariance reset
+
+  [ DLuminary ]
+  * Use fixed-size Eigen types for compile-time-sized data
+  * Set the QR threshold before factoring in SparseDualSolver
+  * Compute sampled noise and controls with one kernel
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Sat, 12 Dec 2026 02:05:33 +0000
 
 gtsam (4.3.0-0ubuntu14~92.gbp0f3ad7) resolute; urgency=medium
 
