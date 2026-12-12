@@ -1,10 +1,46 @@
-gtsam (4.3.0-0ubuntu14~99.gbp5025be) UNRELEASED; urgency=medium
+gtsam (4.3.0-0ubuntu14~100.gbpd4879a) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @d4879a76840ac805c93626f8307a180a9d56ab7e **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @5025be869aedd7de2e4fa07b4e14210972d2197f **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Sat, 12 Dec 2026 06:21:44 +0000
+  [ dellaert@gmail.com ]
+  * Batch independent CUDA LM solves across three linear backends
+  * Respect native cuDSS batch limits and validate equal-size mixed patterns
+  * Reuse cuDSS symbolic analysis across compatible LM batches
+  * Share one validated sparse layout across independent CUDA LM solves
+  * Download batched direct LM steps and model errors together
+  * Assemble independent LM systems in their cuDSS solve groups
+  * Reject unsupported linearized factors in CUDA LM batches
+  * Share CUDA solver checks and document batch contracts
+  * Fix batched CUDA setup lifetimes, factor validation, and partial solves
+
+  [ Frank Dellaert ]
+  * Batch per-epoch measurements in PseudorangeFactor[Arm] and DopplerFactor[Arm]
+  * Re-execute all 5 GNSS notebooks and preserve outputs for MyST
+  * Tighten batched GNSS factor API per review feedback
+  * Deduplicate batched GNSS IRLS, LeverArm Jacobian, and constructor boilerplate
+  * Add gtsam::Lattice with Schnorr-Euchner search, LLL, and KZ reduction
+  * Split Lattice into concise user guide and base example notebook, clean metadata, and update MyST/guidance
+  * Make LatticePoint and KClosestPointsResult constructor-less aggregate structs
+  * Fix clang-tidy narrowing conversion in KClosestPointsResult::print
+  * Fix lattice rank checks, KZ size reduction, shortest vectors and weights
+  * Update LLL triangular factors incrementally and batch lattice search results
+  * Streamline batched GNSS factors and assemble weighted Jacobians in place
+  * Use Eigen indices for GNSS Jacobian dimensions and test rows
+  * Disambiguate pseudorange block matrix initialization for GCC 11
+  * Anchor the ZOA1 receiver clock and report the matched-epoch position error
+
+  [ Jagan Venkatraman ]
+  * Fix broken links in three notebooks
+  * Fix broken relative links in docs
+  * Fix three broken GitHub links in docs
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Sat, 12 Dec 2026 21:55:19 +0000
 
 gtsam (4.3.0-0ubuntu14~98.gbp75d72a) resolute; urgency=medium
 
