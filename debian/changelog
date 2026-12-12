@@ -1,10 +1,19 @@
-gtsam-no-tbb (4.3.0-0ubuntu16~105.gbpde5663) UNRELEASED; urgency=medium
+gtsam-no-tbb (4.3.0-0ubuntu16~106.gbpbc73f8) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @bc73f88db7f0cc1b2f389c0047ef5e129a4db597 **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @de56636503d590dec653296753d00914373e8b6c **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Fri, 11 Dec 2026 00:00:38 +0000
+  [ DLuminary ]
+  * Use fixed-size Eigen types for compile-time-sized data
+  * Set the QR threshold before factoring in SparseDualSolver
+  * Compute sampled noise and controls with one kernel
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Sat, 12 Dec 2026 02:05:31 +0000
 
 gtsam-no-tbb (4.3.0-0ubuntu16~104.gbp4d251c) resolute; urgency=medium
 

@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Borglab Builder <borglab.launchpad@gmail.com>
-Date: Dec, 10 2026 23:58:23 +0000
+Date: Dec, 12 2026 02:05:32 +0000
 Subject: [PATCH] <short summary of the patch>
 
 TODO: Put a short summary on the line above and replace this paragraph
@@ -52213,7 +52213,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}  // namespace gtsam
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam/constrained/internal/SparseDualSolver.cpp
-@@ -0,0 +1,165 @@
+@@ -0,0 +1,171 @@
 +/* ----------------------------------------------------------------------------
 +
 + * GTSAM Copyright 2010, Georgia Tech Research Corporation,
@@ -52299,9 +52299,15 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    frontalMatrix.col(column) =
 +        joint.getA(joint.find(key)) / (scale > 0.0 ? scale : 1.0);
 +  }
-+  Eigen::ColPivHouseholderQR<Matrix> qr(frontalMatrix);
 +  const double threshold = 64.0 * std::numeric_limits<double>::epsilon() *
 +                           std::max(frontalMatrix.rows(), frontalMatrix.cols());
++  // Prescribe a threshold before computing: when MKL backs Eigen, its LAPACKE
++  // path reads the prescribed threshold during the factorization even if none
++  // was set. The factorization itself does not depend on the threshold.
++  Eigen::ColPivHouseholderQR<Matrix> qr(frontalMatrix.rows(),
++                                        frontalMatrix.cols());
++  qr.setThreshold(threshold);
++  qr.compute(frontalMatrix);
 +  // Eigen's threshold is relative to the largest pivot; ours is relative to
 +  // the original columns after normalization, including at a nearly zero root.
 +  qr.setThreshold(qr.maxPivot() > 0.0 ? threshold / qr.maxPivot() : 1.0);
@@ -53361,9 +53367,9 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  const auto result = std::get<0>(optimizer.iterate(state, 10.0, 10.0));
 +  EXPECT(result.innerConverged);
 +  const Vector3 x = result.values.at<Vector3>(key);
-+  EXPECT(
-+      assert_equal(Vector(state.lambdaEq[0] + 10.0 * x.cwiseQuotient(sigmas)),
-+                   result.lambdaEq[0], 1e-10));
++  const Vector3 updatedMultiplier =
++      Vector3(state.lambdaEq[0]) + 10.0 * x.cwiseQuotient(sigmas);
++  EXPECT(assert_equal(Vector(updatedMultiplier), result.lambdaEq[0], 1e-10));
 +  const Vector3 lagrangianGradient =
 +      x - target + result.lambdaEq[0].cwiseQuotient(sigmas);
 +  EXPECT_DOUBLES_EQUAL(lagrangianGradient.lpNorm<Eigen::Infinity>(),
@@ -53863,18 +53869,18 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  std::mt19937 generator(4271);
 +  std::normal_distribution<double> random;
 +  for (size_t trial = 0; trial < 8; ++trial) {
-+    Matrix L(5, 5);
-+    Vector target(5);
++    Matrix5 L;
++    Vector5 target;
 +    for (DenseIndex i = 0; i < L.size(); ++i)
 +      L.data()[i] = .2 * random(generator);
 +    for (double& value : target) value = random(generator);
-+    Matrix H = Matrix::Identity(5, 5) + L.transpose() * L;
++    const Matrix5 H = Matrix5::Identity() + L.transpose() * L;
 +    GaussianFactorGraph costs, inequalities;
 +    costs.emplace_shared<HessianFactor>(0, H, H * target, 0);
-+    Matrix A(10, 5);
-+    A.topRows(5) = Matrix::Identity(5, 5);
-+    A.bottomRows(5) = -Matrix::Identity(5, 5);
-+    inequalities.emplace_shared<JacobianFactor>(0, A, Vector::Constant(10, .5));
++    Eigen::Matrix<double, 10, 5> A;
++    A.topRows<5>() = Matrix5::Identity();
++    A.bottomRows<5>() = -Matrix5::Identity();
++    inequalities.emplace_shared<JacobianFactor>(0, A, Vector10::Constant(.5));
 +    auto p = analytic_qp::Params();
 +    p->maxIterations = 60;
 +    const auto result = AugmentedLagrangianSolver(costs, {}, inequalities, p)
@@ -53887,12 +53893,12 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +          JacobianFactor(0, A.row(row), Vector1(.5))));
 +    const Vector reference = qp.optimize().at<Vector>(0);
 +    EXPECT(assert_equal(reference, result.values.at(0), 1e-6));
-+    Vector lambda(10);
++    Vector10 lambda;
 +    for (size_t row = 0; row < 10; ++row) lambda(row) = result.lambdaIneq[row];
-+    const Vector gradient =
++    const Vector5 gradient =
 +        H * (result.values.at(0) - target) + A.transpose() * lambda;
 +    EXPECT(gradient.lpNorm<Eigen::Infinity>() < 1e-7);
-+    EXPECT((A * result.values.at(0) - Vector::Constant(10, .5)).maxCoeff() <
++    EXPECT((A * result.values.at(0) - Vector10::Constant(.5)).maxCoeff() <
 +           1e-7);
 +  }
 +}
@@ -54712,7 +54718,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam/constrained/tests/testDualQpSolver.cpp
-@@ -0,0 +1,429 @@
+@@ -0,0 +1,430 @@
 +/* ----------------------------------------------------------------------------
 + * GTSAM Copyright 2026, Georgia Tech Research Corporation,
 + * Atlanta, Georgia 30332-0415. All Rights Reserved.
@@ -55075,7 +55081,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +// and refinement against original boundaries, including multiple variable keys.
 +TEST(DualQp, WeakCurvatureAffineBoundary) {
 +  for (auto backend : {Backend::Dense, Backend::Sparse}) {
-+    const Matrix hessian{{1e-8, 0}, {0, 1}};
++    const Matrix2 hessian{{1e-8, 0}, {0, 1}};
 +    const Vector2 expected{0.25, 0.75};
 +    QpProblem problem;
 +    problem.addCost(HessianFactor(0, hessian, Vector(hessian * expected + Vector2{2, 5}), 0));
@@ -55097,7 +55103,8 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +TEST(DualQp, NativeHessianCurvaturePolicy) {
 +  for (auto mode : {Formulation::Primal, Formulation::Dual, Formulation::Automatic}) {
 +    auto params = parameters(Backend::Dense, mode);
-+    for (const Matrix& hessian : {Matrix{{4, 1}, {1, 3}}, Matrix{{1e-20, 0}, {0, 1}}}) {
++    for (const Matrix2& hessian :
++         {Matrix2{{4, 1}, {1, 3}}, Matrix2{{1e-20, 0}, {0, 1}}}) {
 +      QpProblem problem;
 +      const Vector2 expected{1, 2};
 +      problem.addCost(HessianFactor(0, hessian,
@@ -77943,7 +77950,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam/nonlinear/tests/testGradientsParameters.cpp
-@@ -0,0 +1,544 @@
+@@ -0,0 +1,546 @@
 +/* ----------------------------------------------------------------------------
 + * GTSAM Copyright 2010-2026, Georgia Tech Research Corporation,
 + * Atlanta, Georgia 30332-0415. All Rights Reserved. See LICENSE.
@@ -78302,7 +78309,8 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}
 +
 +VectorValues sigmaCotangents(const Values& solution) {
-+  return {{kPosition, solution.at<Vector>(kPosition) - kTarget}};
++  const Vector2 offset = solution.at<Vector>(kPosition) - kTarget;
++  return {{kPosition, offset}};
 +}
 +
 +/// Central-difference dL/dσ_i with L = ½|x - target|², graph built per σ.
@@ -78345,7 +78353,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +      noiseModel::Unit::Create(2), KeyVector{kPosition},
 +      [](const CustomFactor&, const Values& values,
 +         OptionalJacobianVector jacobians) -> Vector {
-+        const Vector error =
++        const Vector2 error =
 +            (values.at<Vector>(kPosition) - kLearnedMeasurement).array() /
 +            kUnequalSigmas.array();
 +        if (jacobians) {
@@ -78359,11 +78367,12 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +              const ParameterTag& parameter,
 +              const Vector& cotangent) -> std::optional<Vector> {
 +        if (parameter != baked) return std::nullopt;
-+        const Vector residual =
++        const Vector2 residual =
 +            values.at<Vector>(kPosition) - kLearnedMeasurement;
-+        return Vector((-cotangent.array() * residual.array() /
-+                       kUnequalSigmas.array().square())
-+                          .matrix());
++        const Vector2 gradient = (-cotangent.array() * residual.array() /
++                                  kUnequalSigmas.array().square())
++                                     .matrix();
++        return Vector(gradient);
 +      });
 +  bakedGraph.emplace_shared<PriorFactor<Vector>>(
 +      kPosition, kAnchorMeasurement, noiseModel::Isotropic::Sigma(2, 0.5));
@@ -83465,7 +83474,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}  // namespace gtsam
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam/planning/GaussianNoiseSampler.h
-@@ -0,0 +1,256 @@
+@@ -0,0 +1,271 @@
 +/* ----------------------------------------------------------------------------
 +
 + * GTSAM Copyright 2010, Georgia Tech Research Corporation,
@@ -83562,8 +83571,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +   * @throws std::invalid_argument if no covariance is set.
 +   */
 +  const Matrix& sampleNoise(size_t horizon) const {
-+    drawNoise(horizon, [](Eigen::Index, size_t) {});
-+    scaledNoise_.noalias() = cholesky_ * noise_;
++    scaledNoise_.resize(cholesky_.rows(),
++                        static_cast<Eigen::Index>(numSamples_ * horizon));
++    drawNoise(horizon, [&](Eigen::Index column, size_t) {
++      for (Eigen::Index row = 0; row < cholesky_.rows(); ++row) {
++        scaledNoise_(row, column) = scaledNoise(row, column);
++      }
++    });
 +    return scaledNoise_;
 +  }
 +
@@ -83587,20 +83601,30 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    }
 +    const size_t horizon = nominalControls.cols();
 +    sampledControls_.resize(nominalControls.rows(), numSamples_ * horizon);
-+    // v = (L z) + u for each column, with L lower triangular.
++    // v = (L z) + u for each column.
 +    drawNoise(horizon, [&](Eigen::Index column, size_t k) {
 +      for (Eigen::Index row = 0; row < cholesky_.rows(); ++row) {
-+        double scaled = 0.0;
-+        for (Eigen::Index j = 0; j <= row; ++j) {
-+          scaled += cholesky_(row, j) * noise_(j, column);
-+        }
-+        sampledControls_(row, column) = scaled + nominalControls(row, k);
++        sampledControls_(row, column) =
++            scaledNoise(row, column) + nominalControls(row, k);
 +      }
 +    });
 +    return sampledControls_;
 +  }
 +
 + private:
++  /**
++   * Entry (row, column) of L Z, with L lower triangular. Both sampling calls
++   * use this one sum, so sampleControls() equals sampleNoise() plus the
++   * nominal controls exactly, whichever BLAS backs Eigen's matrix products.
++   */
++  double scaledNoise(Eigen::Index row, Eigen::Index column) const {
++    double scaled = 0.0;
++    for (Eigen::Index j = 0; j <= row; ++j) {
++      scaled += cholesky_(row, j) * noise_(j, column);
++    }
++    return scaled;
++  }
++
 +  /**
 +   * Draw the standard normal noise Z for the given horizon into noise_ and
 +   * advance the step counter. Sample i draws from its own generator, in
@@ -91425,6 +91449,17 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      }
    }
  };
+--- gtsam-no-tbb-4.3.0.orig/gtsam/slam/InitializePose3.cpp
++++ gtsam-no-tbb-4.3.0/gtsam/slam/InitializePose3.cpp
+@@ -162,7 +162,7 @@ Values InitializePose3::computeOrientati
+     for (const auto& key_R : inverseRot) {
+       const Key& key = key_R.first;
+       const Rot3& Ri = key_R.second;
+-      Vector gradKey = Z_3x1;
++      Vector3 gradKey = Z_3x1;
+       // collect the gradient for each edge incident on key
+       for (const size_t& factorId : adjEdgesMap.at(key)) {
+         const Rot3& Rij = factorId2RotMap.at(factorId);
 --- gtsam-no-tbb-4.3.0.orig/gtsam/slam/KnownLandmarkFactor.h
 +++ gtsam-no-tbb-4.3.0/gtsam/slam/KnownLandmarkFactor.h
 @@ -101,7 +101,8 @@ class KnownLandmarkFactor : public Noise
