@@ -1,10 +1,32 @@
-gtsam (4.3.0-0ubuntu14~96.gbp708480) UNRELEASED; urgency=medium
+gtsam (4.3.0-0ubuntu14~97.gbp94cd69) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @94cd69f111b001f110a5f5a70dfef5e3f32ad551 **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @708480ce7a7e8b84f16191766c39fcd04d8a234a **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Sat, 12 Dec 2026 02:07:50 +0000
+  [ Shaji ]
+  * Fix the 3 pre-existing bare [[deprecated]] attribute violations
+  * Add the deprecation rule and diff-scoped comment rules
+  * Scope the new source-convention rules to changed lines in CI
+  * Run core rules on whole changed files; add an independent --style flag
+
+  [ Arihant Lunawat ]
+  * Wrap the MEKF filter in the unstable interface
+  * Add a minimal Python MEKF example
+  * Expect the MEKF depth Jacobian as a 1-D array in Python
+  * Return a copy from MEKF.state() in Python
+  * Return copies from TGEqF state accessors in Python
+  * Document the MEKF depth Jacobian row for updateWithVector
+
+  [ Jagan Venkatraman ]
+  * Fix QcqpProblemExample quadrotor cell, which raised ValueError
+  * Fix five doc notebooks that raise errors when run
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Sat, 12 Dec 2026 06:19:26 +0000
 
 gtsam (4.3.0-0ubuntu14~95.gbpa542ad) resolute; urgency=medium
 

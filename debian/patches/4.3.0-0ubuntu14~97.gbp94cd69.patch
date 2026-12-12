@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Borglab Builder <borglab.launchpad@gmail.com>
-Date: Dec, 12 2026 02:05:35 +0000
+Date: Dec, 12 2026 06:19:27 +0000
 Subject: [PATCH] <short summary of the patch>
 
 TODO: Put a short summary on the line above and replace this paragraph
@@ -549,7 +549,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
                    -DGTSAM_ALLOW_DEPRECATED_SINCE_V43=OFF \
 --- /dev/null
 +++ gtsam-4.3.0/.github/workflows/code-quality.yml
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,106 @@
 +name: Code quality
 +
 +on:
@@ -569,10 +569,35 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    runs-on: ubuntu-latest
 +    steps:
 +      - uses: actions/checkout@v6
++        with:
++          fetch-depth: 2
++      - name: Identify the comparison base
++        id: diff
++        env:
++          PUSH_BASE: ${{ github.event.before }}
++        run: |
++          # PR checkout is a merge commit. For a multi-commit push, compare the
++          # whole push. Manual and nightly runs check the tip against its parent.
++          base=HEAD^1
++          if [[ "$GITHUB_EVENT_NAME" == push && "$PUSH_BASE" != 0000000000000000000000000000000000000000 ]]; then
++            base=$PUSH_BASE
++            if ! git cat-file -e "$base^{commit}"; then
++              git fetch --no-tags --depth=1 origin "$base"
++            fi
++          fi
++          echo "base=$(git rev-parse "$base")" >> "$GITHUB_OUTPUT"
 +      - name: Test quality checker
 +        run: python3 -m unittest discover -s scripts -p test_code_quality.py
 +      - name: Check source conventions
-+        run: python3 scripts/check_code_quality.py
++        env:
++          BASE: ${{ steps.diff.outputs.base }}
++        run: |
++          if [[ "$GITHUB_EVENT_NAME" == schedule || "$GITHUB_EVENT_NAME" == workflow_dispatch ]] ||
++             ! git diff --quiet "$BASE" HEAD -- scripts/check_code_quality.py .github/workflows/code-quality.yml; then
++            python3 scripts/check_code_quality.py
++          else
++            python3 scripts/check_code_quality.py --diff --base "$BASE" --style
++          fi
 +
 +  clang-tidy:
 +    name: Clang-Tidy (changed C++ lines)
@@ -2581,6 +2606,17 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}  // namespace gtsam::internal
 +
 +#undef GTSAM_CHOLESKY_HOST_DEVICE
+--- gtsam-4.3.0.orig/gtsam/base/MatrixLieGroup.h
++++ gtsam-4.3.0/gtsam/base/MatrixLieGroup.h
+@@ -391,7 +391,7 @@ namespace gtsam {
+ #ifdef GTSAM_ALLOW_DEPRECATED_SINCE_V43
+   /// @deprecated: use T::Hat
+   template <class T>
+-  [[deprecated("use T::Hat instead")]] Matrix wedge(const Vector& x) {
++  Matrix wedge(const Vector& x) {
+     return T::Hat(x);
+   }
+ #endif
 --- gtsam-4.3.0.orig/gtsam/base/Scheduler.h
 +++ gtsam-4.3.0/gtsam/base/Scheduler.h
 @@ -233,7 +233,12 @@ class Scheduler {
@@ -63939,6 +63975,43 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
      isam_.clear();
  
+--- gtsam-4.3.0.orig/gtsam/hybrid/doc/HybridNonlinearFactor.ipynb
++++ gtsam-4.3.0/gtsam/hybrid/doc/HybridNonlinearFactor.ipynb
+@@ -197,7 +197,6 @@
+           "text": [
+             "\n",
+             "Error for D0=0 (Slip): 1.6694379124341003\n",
+-            "Error using HybridValues (Slip): 1.6694379124341003\n",
+             "\n",
+             "Error for D0=1 (Grippy): 3.2231435513142106\n",
+             "\n",
+@@ -209,7 +208,7 @@
+       ],
+       "source": [
+         "# --- Error Calculation ---\n",
+-        "# Requires continuous Values and discrete DiscreteValues (or HybridValues)\n",
++        "# Requires continuous Values and discrete DiscreteValues\n",
+         "\n",
+         "# Continuous values\n",
+         "cont_vals = Values()\n",
+@@ -220,16 +219,11 @@
+         "assignment0 = DiscreteValues()\n",
+         "assignment0[D(0)] = 0  # Slip mode\n",
+         "\n",
+-        "# Method 1: error(Values, DiscreteValues)\n",
++        "# error(Values, DiscreteValues)\n",
+         "err0 = hnlf_b.error(cont_vals, assignment0)\n",
+         "# Expected: scalar0 + 0.5 * || odom0.evaluateError(x0, x1) ||^2\n",
+         "print(f\"\\nError for D0=0 (Slip): {err0}\")\n",
+         "\n",
+-        "# Method 2: error(HybridValues)\n",
+-        "hybrid_vals0 = HybridValues(cv=gtsam.VectorValues(), dv=assignment0, v=cont_vals)\n",
+-        "err0_hv = hnlf_b.error(hybrid_vals0)\n",
+-        "print(f\"Error using HybridValues (Slip): {err0_hv}\")\n",
+-        "\n",
+         "# Check Grippy mode\n",
+         "assignment1 = DiscreteValues()\n",
+         "assignment1[D(0)] = 1  # Grippy mode\n",
 --- gtsam-4.3.0.orig/gtsam/hybrid/tests/testDCSAM.cpp
 +++ gtsam-4.3.0/gtsam/hybrid/tests/testDCSAM.cpp
 @@ -411,6 +411,145 @@ TEST(DCSAM, SimpleSemanticSlam) {
@@ -64713,6 +64786,20 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    static Ordering ColamdConstrained(
        const VariableIndex& variableIndex, const FastMap<Key, int>& groups);
  
+--- gtsam-4.3.0.orig/gtsam/inference/doc/DotWriter.ipynb
++++ gtsam-4.3.0/gtsam/inference/doc/DotWriter.ipynb
+@@ -116,7 +116,10 @@
+         "# writer.positionHints = {'x': 0.0, 'l': 2.0} # Puts 'x' vars at y=0, 'l' vars at y=2\n",
+         "\n",
+         "# Specify which variables should be boxes\n",
+-        "writer.boxes = {L(1), L(2)}\n",
++        "boxes = gtsam.KeySet()\n",
++        "boxes.insert(L(1))\n",
++        "boxes.insert(L(2))\n",
++        "writer.boxes = boxes\n",
+         "\n",
+         "# Specify factor positions (less common)\n",
+         "# writer.factorPositions = {3: gtsam.Point2(0.5, 1.0)}"
 --- gtsam-4.3.0.orig/gtsam/inference/inference.md
 +++ gtsam-4.3.0/gtsam/inference/inference.md
 @@ -12,6 +12,10 @@ The `inference` module provides the foun
@@ -68764,6 +68851,21 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  BOOST_CLASS_EXPORT_GUID(gtsam::JacobianFactor, "gtsam::JacobianFactor")
 --- gtsam-4.3.0.orig/gtsam/navigation/AttitudeFactor.h
 +++ gtsam-4.3.0/gtsam/navigation/AttitudeFactor.h
+@@ -129,12 +129,12 @@ class GTSAM_EXPORT AttitudeFactor : publ
+   const Unit3& bMeasured() const { return bMeasured_; }
+ 
+ #ifdef GTSAM_ALLOW_DEPRECATED_SINCE_V43
+-  [[deprecated("Use nRef() instead")]]
++  /// @deprecated Use nRef() instead.
+   const Unit3& nZ() const {
+     return nRef_;
+   }
+ 
+-  [[deprecated("Use bMeasured() instead")]]
++  /// @deprecated Use bMeasured() instead.
+   const Unit3& bRef() const {
+     return bMeasured_;
+   }
 @@ -203,4 +203,11 @@ template <class VALUE>
  struct traits<AttitudeFactor<VALUE>> : public Testable<AttitudeFactor<VALUE>> {
  };
@@ -69431,6 +69533,48 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  The ```LieGroupEKF``` and ```InvariantEKF``` inherit the predict and update logic from this code. 
  
  ## LieGroupEKF
+--- gtsam-4.3.0.orig/gtsam/navigation/doc/Gal3ImuEKF.ipynb
++++ gtsam-4.3.0/gtsam/navigation/doc/Gal3ImuEKF.ipynb
+@@ -94,7 +94,7 @@
+         "## API Overview\n",
+         "\n",
+         "Class: `gtsam.Gal3ImuEKF(X0, P0, params, mode)`\n",
+-        "- Constructor: Takes an initial state `X0: Gal3`, covariance `P0: 9x9 or 10x10`, `PreintegrationParams`, and an optional `mode`.\n",
++        "- Constructor: Takes an initial state `X0: Gal3`, covariance `P0: 10x10`, `PreintegrationParams`, and an optional `mode`.\n",
+         "- Accessors: `state() -> Gal3`, `covariance() -> numpy array`.\n",
+         "- Predict: `predict(omega, accel, dt)` integrates IMU measurements over `dt` and propagates the covariance.\n",
+         "- Update: Inherits from `InvariantEKF`, providing methods like `update(measurement, H, R)` for measurement updates."
+@@ -145,10 +145,10 @@
+         "\n",
+         "# Initial state and covariance\n",
+         "X0 = Gal3() # Identity Gal3 state (R=I, p=0, v=0, t=0)\n",
+-        "P0 : np.ndarray = np.eye(9) * 0.1 # Initial covariance for (R, v, p)\n",
++        "P0 : np.ndarray = np.eye(10) * 0.1 # Initial covariance for (R, v, p, t)\n",
+         "\n",
+         "# Create EKF in default mode (TRACK_TIME_NO_COVARIANCE)\n",
+-        "# The covariance matrix will be 9x9\n",
++        "# The covariance matrix is 10x10\n",
+         "ekf = gtsam.Gal3ImuEKF(X0, P0, params)\n",
+         "print(\"Initialized EKF:\", ekf.state())\n",
+         "print(\"Initial covariance shape:\", ekf.covariance().shape)\n",
+@@ -186,7 +186,7 @@
+           "name": "stdout",
+           "output_type": "stream",
+           "text": [
+-            "Default EKF (9x9 covariance):\n",
++            "Default EKF (TRACK_TIME_NO_COVARIANCE):\n",
+             "After predict, state: R: [\n",
+             "\t1, 0.001, 0;\n",
+             "\t-0.001, 1, 0;\n",
+@@ -220,7 +220,7 @@
+         "f_b = np.array([0.0, 0.0, -9.81])  # m/s^2 (specific force)\n",
+         "dt = 0.01  # s\n",
+         "\n",
+-        "print(\"Default EKF (9x9 covariance):\")\n",
++        "print(\"Default EKF (TRACK_TIME_NO_COVARIANCE):\")\n",
+         "ekf.predict(omega_b, f_b, dt)\n",
+         "print(\"After predict, state:\", ekf.state())\n",
+         "print(\"Covariance diag:\", np.sqrt(np.diag(ekf.covariance())))\n",
 --- gtsam-4.3.0.orig/gtsam/navigation/doc/LeggedEstimator.ipynb
 +++ gtsam-4.3.0/gtsam/navigation/doc/LeggedEstimator.ipynb
 @@ -72,7 +72,7 @@
@@ -91756,6 +91900,91 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      "\n",
      "The factor rejects matrix-valued QCQP column dimensions, null cost graphs, robust noise, and constrained noise because those cases do not represent the supported finite quadratic objective."
     ]
+--- gtsam-4.3.0.orig/gtsam/slam/doc/dataset.ipynb
++++ gtsam-4.3.0/gtsam/slam/doc/dataset.ipynb
+@@ -83,7 +83,7 @@
+         "    # Check for a common example file\n",
+         "    gtsam.findExampleDataFile(\"w100.graph\")\n",
+         "    HAVE_EXAMPLES = True\n",
+-        "except RuntimeError:\n",
++        "except (RuntimeError, FileNotFoundError):\n",
+         "    print(\"Warning: Example datasets not found.\")\n",
+         "    print(\"Try running from build directory or installing examples.\")\n",
+         "    HAVE_EXAMPLES = False\n",
+@@ -108,24 +108,15 @@
+       "metadata": {
+         "id": "gtsam_slam_doc_dataset__find_example_code"
+       },
+-      "outputs": [
+-        {
+-          "name": "stdout",
+-          "output_type": "stream",
+-          "text": [
+-            "Found w100.graph at: c:\\Users\\porte\\miniconda3\\envs\\gtsam\\Lib\\site-packages\\gtsam\\Data\\w100.graph\n",
+-            "Found dlr.g2o at: None\n"
+-          ]
+-        }
+-      ],
++      "outputs": [],
+       "source": [
+         "if HAVE_EXAMPLES:\n",
+         "    try:\n",
+         "        w100_path = gtsam.findExampleDataFile(\"w100.graph\")\n",
+         "        print(f\"Found w100.graph at: {w100_path}\")\n",
+-        "        dlr_path = gtsam.findExampleDataFile(\"dlr.g2o\")\n",
+-        "        print(f\"Found dlr.g2o at: {dlr_path}\")\n",
+-        "    except RuntimeError as e:\n",
++        "        klaus3_path = gtsam.findExampleDataFile(\"Klaus3.g2o\")\n",
++        "        print(f\"Found Klaus3.g2o at: {klaus3_path}\")\n",
++        "    except (RuntimeError, FileNotFoundError) as e:\n",
+         "        print(f\"Error finding example file: {e}\")\n",
+         "else:\n",
+         "    print(\"Skipping findExampleDataFile test as examples are not available.\")"
+@@ -202,24 +193,13 @@
+       "metadata": {
+         "id": "gtsam_slam_doc_dataset__g2o_example_code"
+       },
+-      "outputs": [
+-        {
+-          "name": "stdout",
+-          "output_type": "stream",
+-          "text": [
+-            "Error processing None: readG2o(): incompatible function arguments. The following argument types are supported:\n",
+-            "    1. (filename: str, is3D: bool = False, kernelFunctionType: gtsam.gtsam.KernelFunctionType = <KernelFunctionType.KernelFunctionTypeNONE: 0>) -> tuple[gtsam.gtsam.NonlinearFactorGraph, gtsam.gtsam.Values]\n",
+-            "\n",
+-            "Invoked with: None; kwargs: is3D=True\n"
+-          ]
+-        }
+-      ],
++      "outputs": [],
+       "source": [
+         "if HAVE_EXAMPLES:\n",
+         "   # Load a 3D g2o file\n",
+         "   try:\n",
+-        "      graph_3d, initial_3d = gtsam.readG2o(dlr_path, is3D=True)\n",
+-        "      print(f\"\\nLoaded {dlr_path} (3D):\")\n",
++        "      graph_3d, initial_3d = gtsam.readG2o(klaus3_path, is3D=True)\n",
++        "      print(f\"\\nLoaded {klaus3_path} (3D):\")\n",
+         "      print(f\"  Graph size: {graph_3d.size()}\")\n",
+         "      print(f\"  Initial estimate keys: {len(initial_3d.keys())}\")\n",
+         "      # You could optimize graph_3d with initial_3d here...\n",
+@@ -227,14 +207,14 @@
+         "      optimized_values = initial_3d # Use initial for demo write\n",
+         "\n",
+         "      # Save the graph and values back to a g2o file\n",
+-        "      output_g2o_file = os.path.join(\"output\", \"dlr_rewrite.g2o\")\n",
++        "      output_g2o_file = os.path.join(\"output\", \"klaus3_rewrite.g2o\")\n",
+         "      gtsam.writeG2o(graph_3d, optimized_values, output_g2o_file)\n",
+         "      print(f\"  Saved graph and values to {output_g2o_file}\")\n",
+         "      # Clean up dummy file\n",
+         "      # os.remove(output_g2o_file)\n",
+         "      # os.rmdir(\"output\")\n",
+         "   except (RuntimeError, TypeError) as e:\n",
+-        "      print(f\"Error processing {dlr_path}: {e}\")\n",
++        "      print(f\"Error processing {klaus3_path}: {e}\")\n",
+         "else:\n",
+         "    print(\"\\nSkipping readG2o/writeG2o test.\")"
+       ]
 --- gtsam-4.3.0.orig/gtsam/slam/slam.i
 +++ gtsam-4.3.0/gtsam/slam/slam.i
 @@ -162,545 +162,4 @@ virtual class GeneralSFMFactor2 : gtsam:
@@ -93092,6 +93321,22 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  }
  
  // Verifies polymorphic cloning and measurement-aware equality.
+--- gtsam-4.3.0.orig/gtsam/symbolic/doc/SymbolicBayesNet.ipynb
++++ gtsam-4.3.0/gtsam/symbolic/doc/SymbolicBayesNet.ipynb
+@@ -211,11 +211,11 @@
+       ],
+       "source": [
+         "# Access a conditional by index\n",
+-        "conditional_1 = bayes_net.at(1) # P(x0 | l1)\n",
++        "conditional_1 = symbolic_bayes_net.at(1)  # P(x0 | x1)\n",
+         "conditional_1.print(\"Conditional at index 1: \")\n",
+         "\n",
+         "# Visualize the Bayes Net structure\n",
+-        "display(graphviz.Source(bayes_net.dot()))"
++        "display(graphviz.Source(symbolic_bayes_net.dot()))"
+       ]
+     }
+   ],
 --- gtsam-4.3.0.orig/gtsam_unstable/CMakeLists.txt
 +++ gtsam-4.3.0/gtsam_unstable/CMakeLists.txt
 @@ -11,6 +11,7 @@ set (gtsam_unstable_subdirs
@@ -98686,7 +98931,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  #include <gtsam_unstable/slam/LocalOrientedPlane3Factor.h>
  
  virtual class LocalOrientedPlane3Factor : gtsam::NoiseModelFactor {
-@@ -638,5 +890,205 @@ virtual class LocalOrientedPlane3Factor
+@@ -638,5 +890,326 @@ virtual class LocalOrientedPlane3Factor
    void serialize() const;
  };
  
@@ -98856,14 +99101,135 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  gtsam::Vector9 biases() const;
 +
 +  // Inherited from gtsam::EquivariantFilter<State, TGSymmetry>.
-+  const gtsam::tgeqf::State& state() const;
++  // state() and groupEstimate() return copies: State and TGElement have writable
++  // fields, so a reference would let Python change the estimate without updating
++  // its covariance.
++  @pybind_lambda
++  gtsam::tgeqf::State state() const;
 +  gtsam::tgeqf::TGEqF::CovarianceM covariance() const;
 +  const gtsam::tgeqf::TGEqF::CovarianceM& errorCovariance() const;
-+  const gtsam::tgeqf::TGElement& groupEstimate() const;
++  @pybind_lambda
++  gtsam::tgeqf::TGElement groupEstimate() const;
 +  gtsam::tgeqf::TGEqF::MatrixM actionDifferential() const;
 +};
 +
 +}  // namespace tgeqf
++
++//*************************************************************************
++// mekf (multiplicative EKF biased INS baseline)
++//*************************************************************************
++#include <gtsam_unstable/navigation/MEKFGeometry.h>
++#include <gtsam_unstable/navigation/MEKF.h>
++namespace mekf {
++
++class MEKFState {
++  MEKFState();
++  MEKFState(const gtsam::Rot3& R, const gtsam::Vector3& v,
++            const gtsam::Vector3& p, const gtsam::Vector3& b_gyro,
++            const gtsam::Vector3& b_accel);
++  gtsam::Rot3 R;
++  gtsam::Vector3 v;
++  gtsam::Vector3 p;
++  gtsam::Vector3 b_gyro;
++  gtsam::Vector3 b_accel;
++  static gtsam::mekf::MEKFState identity();
++};
++
++class ImuInput {
++  ImuInput();
++  gtsam::Vector3 omega;
++  gtsam::Vector3 accel;
++  gtsam::Vector3 g_vec;
++};
++
++gtsam::mekf::MEKFState propagateMean(const gtsam::mekf::MEKFState& X,
++                                     const gtsam::mekf::ImuInput& u,
++                                     double dt);
++gtsam::mekf::MEKFState::Jacobian transitionJacobian(
++    const gtsam::mekf::MEKFState& X, const gtsam::mekf::ImuInput& u,
++    double dt);
++
++class BodyVelocityOutput {
++  static gtsam::Vector3 predict(const gtsam::mekf::MEKFState& X);
++  static gtsam::mekf::BodyVelocityOutput::Jacobian jacobian(
++      const gtsam::mekf::MEKFState& X);
++};
++
++class PositionOutput {
++  static gtsam::Vector3 predict(const gtsam::mekf::MEKFState& X);
++  static gtsam::mekf::PositionOutput::Jacobian jacobian();
++};
++
++class DepthOutput {
++  static double predict(const gtsam::mekf::MEKFState& X);
++  // Python receives this 1x15 row as a 1-D array. Restore the row before
++  // passing it to MEKF.updateWithVector():
++  //   H = mekf.DepthOutput.jacobian().reshape(1, -1)
++  static gtsam::mekf::DepthOutput::Jacobian jacobian();
++};
++
++class ImuNoise {
++  ImuNoise();
++  gtsam::Vector3 gyro;
++  gtsam::Vector3 accel;
++  gtsam::Vector3 gyro_rw;
++  gtsam::Vector3 accel_rw;
++};
++
++class MEKF {
++  MEKF(const gtsam::mekf::MEKFState& X0,
++       const gtsam::mekf::MEKF::Covariance& P0);
++
++  static gtsam::mekf::MEKF::Covariance initialCovariance(
++      const gtsam::mekf::MEKFState& X0,
++      const gtsam::mekf::MEKF::Covariance& Sigma_navigation);
++
++  void propagate(const gtsam::Vector3& omega, const gtsam::Vector3& accel,
++                 const gtsam::Vector3& g_vec,
++                 const gtsam::mekf::MEKF::Covariance& Qc, double dt);
++  void propagate(const gtsam::Vector3& omega, const gtsam::Vector3& accel,
++                 const gtsam::Vector3& g_vec,
++                 const gtsam::mekf::ImuNoise& noise, double dt);
++
++  void updatePosition(const gtsam::Vector3& pi,
++                      const gtsam::mekf::MEKF::Covariance3& R_pos);
++  void updateDvl(const gtsam::Vector3& z_dvl,
++                 const gtsam::mekf::MEKF::Covariance3& R_dvl);
++  void updateDepth(
++      double z_depth, const gtsam::mekf::MEKF::Covariance1& R_depth,
++      double horizontal_variance = gtsam::mekf::MEKF::kDefaultHorizontalVariance);
++  void updateDepthDirect(double z_depth,
++                         const gtsam::mekf::MEKF::Covariance1& R_depth);
++
++  gtsam::mekf::MEKF::TangentVector errorStateVector(
++      const gtsam::mekf::MEKFState& X_true) const;
++
++  gtsam::Rot3 attitude() const;
++  gtsam::Vector3 velocity() const;
++  gtsam::Vector3 position() const;
++  gtsam::Vector3 biasGyro() const;
++  gtsam::Vector3 biasAccel() const;
++
++  static gtsam::mekf::MEKF::Jacobian resetJacobian(
++      const gtsam::mekf::MEKF::TangentVector& eta);
++
++  // Inherited from gtsam::ManifoldEKF<MEKFState>.
++  // state() returns a copy: MEKFState has writable fields, so a reference would
++  // let Python change the estimate without updating its covariance.
++  @pybind_lambda
++  gtsam::mekf::MEKFState state() const;
++  // In Python this is a read-only view that follows the filter. Use
++  // covariance().copy() to save a history.
++  const gtsam::mekf::MEKF::Covariance& covariance() const;
++  size_t dimension() const;
++  void predict(const gtsam::mekf::MEKFState& X_next,
++               const gtsam::mekf::MEKF::Jacobian& F,
++               const gtsam::mekf::MEKF::Covariance& Q);
++  void updateWithVector(const gtsam::Vector& prediction, const gtsam::Matrix& H,
++                        const gtsam::Vector& z, const gtsam::Matrix& R);
++};
++
++}  // namespace mekf
 +
 +// Dynamics models and factors for the point-mass and unicycle examples.
 +#include <gtsam_unstable/planning/dynamics/models/PointMass.h>
@@ -134894,6 +135260,32 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
     ]
    }
   ],
+--- gtsam-4.3.0.orig/python/gtsam/examples/constrained/QcqpProblemExample.ipynb
++++ gtsam-4.3.0/python/gtsam/examples/constrained/QcqpProblemExample.ipynb
+@@ -1208,8 +1208,12 @@
+     "quadrotor_qcqp = gtsam.QcqpProblem()\n",
+     "quadrotor_qcqp.addCost(gtsam.QpCost(gtsam.JacobianFactor(rotor_key, allocation, desired_wrench, model4)))\n",
+     "quadrotor_qcqp.addCost(gtsam.QpCost(gtsam.JacobianFactor(rotor_key, sqrt_effort_weight * np.eye(4), np.zeros(4), model4)))\n",
+-    "quadrotor_qcqp.addConstraint(gtsam.LinearConstraint.LessEqual(gtsam.JacobianFactor(rotor_key, np.eye(4), np.ones(4), model4)))\n",
+-    "quadrotor_qcqp.addConstraint(gtsam.LinearConstraint.GreaterEqual(gtsam.JacobianFactor(rotor_key, np.eye(4), np.zeros(4), model4)))\n",
++    "# AugmentedLagrangianOptimizer accepts scalar inequalities only, so each rotor bound is its own constraint.\n",
++    "model1 = gtsam.noiseModel.Unit.Create(1)\n",
++    "for rotor in range(4):\n",
++    "    row = np.eye(4)[rotor:rotor + 1]\n",
++    "    quadrotor_qcqp.addConstraint(gtsam.LinearConstraint.LessEqual(gtsam.JacobianFactor(rotor_key, row, np.ones(1), model1)))\n",
++    "    quadrotor_qcqp.addConstraint(gtsam.LinearConstraint.GreaterEqual(gtsam.JacobianFactor(rotor_key, row, np.zeros(1), model1)))\n",
+     "quadrotor_qcqp.addConstraint(gtsam.QuadraticConstraint.LessEqual(rotor_key, np.eye(4), power_limit))\n",
+     "\n",
+     "initial_rotors = np.array([1.0, 0.8, 0.85, np.sqrt(power_limit - 1.0 - 0.8 ** 2 - 0.85 ** 2)])\n",
+@@ -1224,7 +1228,7 @@
+     "params.relativeCostTolerance = 1e-14\n",
+     "params.absoluteCostTolerance = 1e-14\n",
+     "params.initialMuIneq = 100.0\n",
+-    "params.muIneqIncreaseRate = 10.0\n",
++    "params.muIneqIncreaseRate = 100.0\n",
+     "params.maxDualStepSizeIneq = 100.0\n",
+     "params.muIncreaseThreshold = 0.01\n",
+     "\n",
 --- gtsam-4.3.0.orig/python/gtsam/examples/discrete/DiscreteSwitching.ipynb
 +++ gtsam-4.3.0/python/gtsam/examples/discrete/DiscreteSwitching.ipynb
 @@ -58,7 +58,7 @@
@@ -175580,6 +175972,85 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 + "nbformat_minor": 5
 +}
 --- /dev/null
++++ gtsam-4.3.0/python/gtsam_unstable/examples/MEKFExample.py
+@@ -0,0 +1,76 @@
++"""
++Minimal end-to-end example of the MEKF biased-INS baseline
++(gtsam_unstable.mekf.MEKF): build an initial state and covariance, construct
++the filter, propagate a few IMU steps, apply position, DVL and depth updates,
++and compare the estimate with the true state through the filter's error
++vector and covariance.
++"""
++import numpy as np
++
++import gtsam
++from gtsam_unstable import mekf
++
++
++def main():
++    # 1. Initial estimate X0 = [R, v, p, b_w, b_a], here at the origin.
++    X0 = mekf.MEKFState.identity()
++
++    # 2. Initial covariance over physical navigation errors, ordered
++    # [R, v, p, b_w, b_a] with the attitude error on world axes.
++    # MEKF.initialCovariance() expresses it in the filter's chart, whose
++    # attitude error is body-frame (R_true = R_hat * Exp(delta)).
++    Sigma_physical = np.diag([
++        (0.05)**2, (0.05)**2, (0.05)**2,  # attitude, rad
++        0.1**2, 0.1**2, 0.1**2,           # velocity, m/s
++        0.2**2, 0.2**2, 0.2**2,           # position, m
++        (1e-3)**2, (1e-3)**2, (1e-3)**2,  # gyro bias, rad/s
++        (1e-2)**2, (1e-2)**2, (1e-2)**2,  # accel bias, m/s^2
++    ])
++    P0 = mekf.MEKF.initialCovariance(X0, Sigma_physical)
++    filt = mekf.MEKF(X0, P0)
++
++    # 3. Propagate a few IMU steps. A body at rest under gravity measures
++    # zero angular rate and specific force -g_vec.
++    g_vec = np.array([0.0, 0.0, -9.81])
++    w_meas = np.array([0.0, 0.0, 0.0])
++    a_meas = -g_vec
++    noise = mekf.ImuNoise()
++    noise.gyro = np.full(3, 1e-4)
++    noise.accel = np.full(3, 1e-3)
++    noise.gyro_rw = np.full(3, 1e-6)
++    noise.accel_rw = np.full(3, 1e-5)
++    dt = 0.01
++
++    for _ in range(100):
++        filt.propagate(w_meas, a_meas, g_vec, noise, dt)
++
++    print("After 1s of propagation:")
++    print("  attitude:", filt.attitude())
++    print("  position:", filt.position())
++    print("  velocity:", filt.velocity())
++
++    # 4. Position, DVL and depth updates.
++    filt.updatePosition(np.array([0.1, -0.05, 0.0]), 0.01 * np.eye(3))
++    filt.updateDvl(np.array([0.0, 0.0, 0.0]), 0.001 * np.eye(3))
++    filt.updateDepth(0.0, np.array([[1e-4]]))
++
++    print("\nAfter position, DVL and depth updates:")
++    print("  attitude:", filt.attitude())
++    print("  position:", filt.position())
++    print("  velocity:", filt.velocity())
++    print("  gyro bias:", filt.biasGyro())
++    print("  accel bias:", filt.biasAccel())
++
++    # 5. Normalized estimation error squared (NEES) against the true state,
++    # here a body at rest at the origin. errorStateVector() and covariance()
++    # share the filter's chart. covariance() is a read-only view into the
++    # filter, so copy it to keep a snapshot.
++    X_true = mekf.MEKFState(gtsam.Rot3(), np.zeros(3), np.zeros(3),
++                            np.zeros(3), np.zeros(3))
++    error = filt.errorStateVector(X_true)
++    P = filt.covariance().copy()
++    print("  NEES:", error @ np.linalg.solve(P, error))
++
++
++if __name__ == "__main__":
++    main()
+--- /dev/null
 +++ gtsam-4.3.0/python/gtsam_unstable/examples/TGEqFExample.py
 @@ -0,0 +1,74 @@
 +"""
@@ -181026,6 +181497,309 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +
 +if __name__ == "__main__":
 +    unittest.main()
+--- /dev/null
++++ gtsam-4.3.0/python/gtsam_unstable/tests/test_MEKF.py
+@@ -0,0 +1,300 @@
++"""
++GTSAM Copyright 2010-2026, Georgia Tech Research Corporation,
++Atlanta, Georgia 30332-0415
++All Rights Reserved
++
++See LICENSE for the license information.
++
++Unit tests for the MEKF biased-INS filter wrapper.
++Author: Arihant Lunawat
++"""
++
++# pylint: disable=invalid-name, no-name-in-module, no-member
++
++import unittest
++
++import numpy as np
++
++import gtsam
++from gtsam.utils.test_case import GtsamTestCase
++from gtsam_unstable import mekf
++
++# Error-state block order: attitude, velocity, position, gyro bias,
++# accelerometer bias.
++ATTITUDE = slice(0, 3)
++VELOCITY = slice(3, 6)
++POSITION = slice(6, 9)
++Z_INDEX = 8
++GRAVITY = np.array([0.0, 0.0, -9.81])
++
++
++def physical_covariance():
++    """15x15 initial covariance over [R, v, p, b_w, b_a]."""
++    return np.diag([0.05**2] * 3 + [0.1**2] * 3 + [0.2**2] * 3 +
++                   [1e-3**2] * 3 + [1e-2**2] * 3)
++
++
++def imu_noise():
++    """Small per-axis IMU noise densities."""
++    noise = mekf.ImuNoise()
++    noise.gyro = np.full(3, 1e-4)
++    noise.accel = np.full(3, 1e-3)
++    noise.gyro_rw = np.full(3, 1e-6)
++    noise.accel_rw = np.full(3, 1e-5)
++    return noise
++
++
++def process_psd(noise):
++    """The tangent-chart PSD the ImuNoise overload builds at identity R."""
++    return np.diag(np.concatenate([noise.gyro, noise.accel, np.zeros(3),
++                                   noise.gyro_rw, noise.accel_rw]))
++
++
++class TestMEKF(GtsamTestCase):
++    """Construct, propagate and update the filter through the wrapper."""
++
++    def setUp(self):
++        self.X0 = mekf.MEKFState.identity()
++        self.P0 = mekf.MEKF.initialCovariance(self.X0, physical_covariance())
++        self.filter = mekf.MEKF(self.X0, self.P0)
++
++    def test_state(self):
++        """MEKFState exposes its blocks as read-write fields."""
++        R = gtsam.Rot3.Yaw(0.3)
++        state = mekf.MEKFState(R, np.array([1.0, 0.0, 0.0]),
++                               np.array([0.0, 2.0, 0.0]), np.full(3, 1e-3),
++                               np.full(3, 1e-2))
++        self.gtsamAssertEquals(state.R, R)
++        np.testing.assert_allclose(state.p, [0.0, 2.0, 0.0])
++        state.v = np.array([0.0, 0.0, 3.0])
++        np.testing.assert_allclose(state.v, [0.0, 0.0, 3.0])
++
++        identity = mekf.MEKFState()
++        self.gtsamAssertEquals(identity.R, gtsam.Rot3())
++        np.testing.assert_allclose(identity.b_accel, np.zeros(3))
++
++    def test_initial_covariance(self):
++        """Only the attitude block is rotated into the body-frame chart."""
++        np.testing.assert_allclose(self.P0, physical_covariance())
++
++        R0 = gtsam.Rot3.Yaw(0.5)
++        X0 = mekf.MEKFState(R0, np.zeros(3), np.zeros(3), np.zeros(3),
++                            np.zeros(3))
++        Sigma = physical_covariance()
++        Sigma[ATTITUDE, ATTITUDE] = np.diag([1e-2, 4e-2, 9e-2])
++        P0 = mekf.MEKF.initialCovariance(X0, Sigma)
++
++        Rt = R0.matrix().T
++        np.testing.assert_allclose(P0[ATTITUDE, ATTITUDE],
++                                   Rt @ Sigma[ATTITUDE, ATTITUDE] @ Rt.T,
++                                   atol=1e-12)
++        np.testing.assert_allclose(P0[3:, 3:], Sigma[3:, 3:])
++
++    def test_construction(self):
++        """A new filter starts at X0 with P0."""
++        self.assertIsInstance(self.filter.attitude(), gtsam.Rot3)
++        self.gtsamAssertEquals(self.filter.attitude(), gtsam.Rot3())
++        for accessor in (self.filter.velocity, self.filter.position,
++                         self.filter.biasGyro, self.filter.biasAccel):
++            np.testing.assert_allclose(accessor(), np.zeros(3))
++        np.testing.assert_allclose(self.filter.covariance(), self.P0)
++        self.assertEqual(self.filter.dimension(), 15)
++
++    def test_propagate_at_rest(self):
++        """A body at rest stays put while its covariance grows."""
++        for _ in range(100):
++            self.filter.propagate(np.zeros(3), -GRAVITY, GRAVITY, imu_noise(),
++                                  0.01)
++
++        np.testing.assert_allclose(self.filter.position(), np.zeros(3),
++                                   atol=1e-9)
++        np.testing.assert_allclose(self.filter.velocity(), np.zeros(3),
++                                   atol=1e-9)
++        P = self.filter.covariance()
++        self.assertGreater(P[Z_INDEX, Z_INDEX], self.P0[Z_INDEX, Z_INDEX])
++        np.testing.assert_allclose(P, P.T, atol=1e-12)
++
++    def test_propagate_overloads(self):
++        """At identity attitude, the ImuNoise and Qc overloads agree."""
++        omega = np.array([0.01, -0.02, 0.03])
++        accel = np.array([0.1, 0.0, 9.81])
++        with_psd = mekf.MEKF(self.X0, self.P0)
++
++        self.filter.propagate(omega, accel, GRAVITY, imu_noise(), 0.01)
++        with_psd.propagate(omega, accel, GRAVITY, process_psd(imu_noise()),
++                           0.01)
++
++        np.testing.assert_allclose(with_psd.covariance(),
++                                   self.filter.covariance(), atol=1e-15)
++        np.testing.assert_allclose(with_psd.velocity(), self.filter.velocity())
++
++    def test_predict_from_dynamics(self):
++        """propagateMean, transitionJacobian and predict rebuild propagate."""
++        u = mekf.ImuInput()
++        u.omega = np.array([0.01, -0.02, 0.03])
++        u.accel = np.array([0.1, 0.0, 9.81])
++        u.g_vec = GRAVITY
++        dt = 0.01
++        Qc = process_psd(imu_noise())
++
++        X_next = mekf.propagateMean(self.X0, u, dt)
++        F = mekf.transitionJacobian(self.X0, u, dt)
++        self.assertEqual(F.shape, (15, 15))
++        manual = mekf.MEKF(self.X0, self.P0)
++        manual.predict(X_next, F, Qc * dt)
++        self.filter.propagate(u.omega, u.accel, u.g_vec, Qc, dt)
++
++        np.testing.assert_allclose(manual.velocity(), self.filter.velocity())
++        np.testing.assert_allclose(manual.covariance(),
++                                   self.filter.covariance())
++
++    def test_update_position(self):
++        """A position fix pulls the estimate toward it and shrinks variance."""
++        measured = np.array([0.1, -0.05, 0.2])
++        # covariance() is a live view, so keep a copy of the prior.
++        before = np.diag(self.filter.covariance())[POSITION].copy()
++        self.filter.updatePosition(measured, 1e-4 * np.eye(3))
++
++        np.testing.assert_allclose(self.filter.position(), measured, atol=0.01)
++        after = np.diag(self.filter.covariance())[POSITION]
++        self.assertTrue(np.all(after < before))
++
++    def test_update_with_vector(self):
++        """updateWithVector with the position output matches updatePosition."""
++        measured = np.array([0.1, -0.05, 0.2])
++        R_pos = 1e-4 * np.eye(3)
++        generic = mekf.MEKF(self.X0, self.P0)
++        H = mekf.PositionOutput.jacobian()
++        self.assertEqual(H.shape, (3, 15))
++
++        generic.updateWithVector(mekf.PositionOutput.predict(generic.state()),
++                                 H, measured, R_pos)
++        self.filter.updatePosition(measured, R_pos)
++
++        np.testing.assert_allclose(generic.position(), self.filter.position())
++        np.testing.assert_allclose(generic.covariance(),
++                                   self.filter.covariance())
++
++    def test_update_dvl(self):
++        """A DVL measurement shrinks the velocity variance."""
++        before = np.diag(self.filter.covariance())[VELOCITY].copy()
++        self.filter.updateDvl(np.array([0.05, 0.0, 0.0]), 1e-4 * np.eye(3))
++
++        self.assertGreater(self.filter.velocity()[0], 0.0)
++        after = np.diag(self.filter.covariance())[VELOCITY]
++        self.assertTrue(np.all(after < before))
++        np.testing.assert_allclose(
++            mekf.BodyVelocityOutput.predict(self.filter.state()),
++            self.filter.velocity(), atol=1e-12)
++        self.assertEqual(
++            mekf.BodyVelocityOutput.jacobian(self.filter.state()).shape,
++            (3, 15))
++
++    def test_depth_updates(self):
++        """Both depth models move z toward the measured depth."""
++        R_depth = np.array([[1e-4]])
++        explicit = mekf.MEKF(self.X0, self.P0)
++        direct = mekf.MEKF(self.X0, self.P0)
++
++        # horizontal_variance defaults to the header's 1e6.
++        self.filter.updateDepth(0.3, R_depth)
++        explicit.updateDepth(0.3, R_depth, 1e6)
++        direct.updateDepthDirect(0.3, R_depth)
++
++        np.testing.assert_allclose(self.filter.covariance(),
++                                   explicit.covariance())
++        for filt in (self.filter, direct):
++            self.assertAlmostEqual(filt.position()[2], 0.3, delta=0.01)
++            self.assertLess(filt.covariance()[Z_INDEX, Z_INDEX],
++                            self.P0[Z_INDEX, Z_INDEX])
++        self.assertAlmostEqual(mekf.DepthOutput.predict(direct.state()),
++                               direct.position()[2])
++        # pybind11 returns the fixed 1x15 row Jacobian as a 1-D array.
++        expected_H = np.zeros(15)
++        expected_H[Z_INDEX] = 1.0
++        np.testing.assert_array_equal(mekf.DepthOutput.jacobian(), expected_H)
++
++    def test_depth_update_with_vector(self):
++        """updateWithVector with the depth row matches updateDepthDirect."""
++        R_depth = np.array([[1e-4]])
++        # Correlate the error state so the update moves more than z.
++        root = np.eye(15) + 0.1 * np.tri(15)
++        P0 = 0.01 * root @ root.T
++        generic = mekf.MEKF(self.X0, P0)
++        direct = mekf.MEKF(self.X0, P0)
++
++        # The Jacobian arrives as a 1-D array; the update needs a 1x15 row.
++        H = mekf.DepthOutput.jacobian().reshape(1, -1)
++        prediction = np.array([mekf.DepthOutput.predict(generic.state())])
++        generic.updateWithVector(prediction, H, np.array([0.3]), R_depth)
++        direct.updateDepthDirect(0.3, R_depth)
++
++        np.testing.assert_allclose(generic.errorStateVector(direct.state()),
++                                   np.zeros(15), atol=1e-12)
++        np.testing.assert_allclose(generic.covariance(), direct.covariance(),
++                                   atol=1e-12)
++
++    def test_error_state_vector(self):
++        """The error is body-multiplicative on attitude, additive elsewhere."""
++        error = np.linspace(-0.05, 0.05, 15)
++        X_true = mekf.MEKFState(gtsam.Rot3.Expmap(error[ATTITUDE]),
++                                error[VELOCITY], error[POSITION], error[9:12],
++                                error[12:])
++
++        np.testing.assert_allclose(self.filter.errorStateVector(X_true), error,
++                                   atol=1e-12)
++        np.testing.assert_allclose(self.filter.errorStateVector(self.X0),
++                                   np.zeros(15))
++
++    def test_reset_jacobian(self):
++        """The reset Jacobian is the SO(3) right Jacobian on attitude only."""
++        np.testing.assert_allclose(mekf.MEKF.resetJacobian(np.zeros(15)),
++                                   np.eye(15))
++        eta = np.linspace(-0.1, 0.1, 15)
++        B = mekf.MEKF.resetJacobian(eta)
++        np.testing.assert_allclose(B[ATTITUDE, ATTITUDE],
++                                   gtsam.Rot3.ExpmapDerivative(eta[ATTITUDE]))
++        np.testing.assert_allclose(B[3:, 3:], np.eye(12))
++
++    def test_state_is_snapshot(self):
++        """state() returns a copy, independent of the filter."""
++        state = self.filter.state()
++        state.R = gtsam.Rot3.Yaw(0.3)
++        for field in ("v", "p", "b_gyro", "b_accel"):
++            setattr(state, field, np.array([10.0, 0.0, 0.0]))
++
++        # Modifying the returned state leaves the filter unchanged.
++        np.testing.assert_allclose(self.filter.errorStateVector(self.X0),
++                                   np.zeros(15))
++        np.testing.assert_allclose(self.filter.covariance(), self.P0)
++
++        # Updating the filter leaves an earlier snapshot unchanged.
++        before = self.filter.state()
++        self.filter.updatePosition(np.array([1.0, 0.0, 0.0]), np.eye(3))
++        self.assertGreater(self.filter.state().p[0], 0.0)
++        np.testing.assert_allclose(before.p, np.zeros(3))
++
++    def test_repeated_retrieval(self):
++        """covariance() is a read-only view that tracks the filter."""
++        covariance = self.filter.covariance()
++        snapshot = covariance.copy()
++        self.assertFalse(covariance.flags.writeable)
++        self.filter.updatePosition(np.array([1.0, 0.0, 0.0]), np.eye(3))
++
++        # The earlier view follows the update; the copy does not.
++        np.testing.assert_allclose(covariance, self.filter.covariance())
++        self.assertFalse(np.allclose(covariance, snapshot))
++        np.testing.assert_allclose(snapshot, self.P0)
++
++        # Value-returning accessors are independent copies.
++        position = self.filter.position()
++        self.filter.updatePosition(np.array([2.0, 0.0, 0.0]), np.eye(3))
++        self.assertFalse(np.allclose(position, self.filter.position()))
++
++        # The view outlives the Python handle to the filter.
++        del self.filter
++        self.assertEqual(covariance.shape, (15, 15))
++
++
++if __name__ == "__main__":
++    unittest.main()
 --- gtsam-4.3.0.orig/python/gtsam_unstable/tests/test_Serialization.py
 +++ gtsam-4.3.0/python/gtsam_unstable/tests/test_Serialization.py
 @@ -1,6 +1,10 @@
@@ -181170,7 +181944,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    unittest.main()
 --- /dev/null
 +++ gtsam-4.3.0/python/gtsam_unstable/tests/test_TGEqF.py
-@@ -0,0 +1,150 @@
+@@ -0,0 +1,184 @@
 +"""
 +GTSAM Copyright 2010-2026, Georgia Tech Research Corporation,
 +Atlanta, Georgia 30332-0415
@@ -181295,27 +182069,61 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +            self.assertLess(filt.errorCovariance()[Z_INDEX, Z_INDEX],
 +                            self.Sigma0[Z_INDEX, Z_INDEX])
 +
-+    def test_repeated_retrieval(self):
-+        """const& accessors are views that track and keep alive the filter."""
++    def test_state_is_snapshot(self):
++        """state() returns a copy, independent of the filter."""
 +        state = self.filter.state()
++        moved = self.xi_ref.retract(np.full(18, 0.1))
++        state.T = moved.T
++        state.b = moved.b
++
++        # Modifying the returned state leaves the filter unchanged.
++        np.testing.assert_allclose(
++            self.xi_ref.localCoordinates(self.filter.state()), np.zeros(18),
++            atol=1e-12)
++        np.testing.assert_allclose(self.filter.errorCovariance(), self.Sigma0)
++
++        # Updating the filter leaves an earlier snapshot unchanged.
++        before = self.filter.state()
++        self.filter.updatePosition(np.array([1.0, 0.0, 0.0]), np.eye(3))
++        self.assertGreater(self.filter.position()[0], 0.0)
++        np.testing.assert_allclose(before.navigationMatrix(), np.eye(5))
++
++    def test_group_estimate_is_snapshot(self):
++        """groupEstimate() returns a copy, independent of the filter."""
++        group = self.filter.groupEstimate()
++        moved = tgeqf.TGElement.Expmap(np.full(18, 0.1))
++        group.first = moved.first
++        group.second = moved.second
++
++        # Modifying the returned element leaves the filter unchanged.
++        np.testing.assert_allclose(
++            tgeqf.TGElement.Logmap(self.filter.groupEstimate()), np.zeros(18),
++            atol=1e-12)
++
++        # Updating the filter leaves an earlier snapshot unchanged.
++        before = self.filter.groupEstimate()
++        self.filter.updatePosition(np.array([1.0, 0.0, 0.0]), np.eye(3))
++        self.assertFalse(np.allclose(
++            tgeqf.TGElement.Logmap(self.filter.groupEstimate()), np.zeros(18)))
++        np.testing.assert_allclose(tgeqf.TGElement.Logmap(before),
++                                   np.zeros(18), atol=1e-12)
++
++    def test_repeated_retrieval(self):
++        """errorCovariance() is a view that tracks and keeps the filter."""
 +        covariance = self.filter.errorCovariance()
 +        snapshot = covariance.copy()
 +        self.filter.updatePosition(np.array([1.0, 0.0, 0.0]), np.eye(3))
 +
-+        # The earlier views follow the update; the copy does not.
-+        np.testing.assert_allclose(state.navigationMatrix(),
-+                                   self.filter.state().navigationMatrix())
++        # The earlier view follows the update; the copy does not.
 +        np.testing.assert_allclose(covariance, self.filter.errorCovariance())
 +        self.assertFalse(np.allclose(covariance, snapshot))
-+        self.assertGreater(state.navigationMatrix()[0, 4], 0.0)
 +
 +        # Value-returning accessors give the expected shapes.
 +        self.assertEqual(self.filter.extendedPose().matrix().shape, (5, 5))
 +        self.assertEqual(self.filter.groupEstimate().second.shape, (9,))
 +
-+        # The views outlive the Python handle to the filter.
++        # The view outlives the Python handle to the filter.
 +        del self.filter
-+        self.assertEqual(state.navigationMatrix().shape, (5, 5))
 +        self.assertEqual(covariance.shape, (18, 18))
 +
 +
@@ -181799,7 +182607,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +      }
 --- /dev/null
 +++ gtsam-4.3.0/scripts/check_code_quality.py
-@@ -0,0 +1,199 @@
+@@ -0,0 +1,338 @@
 +#!/usr/bin/env python3
 +"""Check GTSAM-specific source conventions that can be enforced mechanically."""
 +
@@ -181807,9 +182615,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +import posixpath
 +import re
 +import subprocess
++import sys
 +
 +
 +SOURCE_SUFFIXES = {".h", ".hpp", ".c", ".cc", ".cpp", ".cxx", ".cu", ".cuh", ".i"}
++
++# Real C++/CUDA source suffixes, excluding .i wrapper-interface files.
++CPP_SOURCE_SUFFIXES = {".h", ".hpp", ".c", ".cc", ".cpp", ".cxx", ".cu", ".cuh"}
 +
 +# Existing wrapper registration of an experimental filter.
 +UNSTABLE_WRAPPER_INCLUDE = (
@@ -181887,14 +182699,80 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +# Ignoring comments and literals avoids reporting examples in documentation.
 +TOKENS = re.compile(
 +    r'(?P<include>^[ \t]*#[ \t]*include[ \t]*[<"](?P<header>[^>"\n]+)[>"])'
-+    r'|//[^\n]*|/\*[\s\S]*?\*/'
++    r'|//[^\n]*'
++    r'|(?P<block_comment>/\*[\s\S]*?\*/)'
 +    r'|R"(?P<delimiter>[^\s()\\]{0,16})\([\s\S]*?\)(?P=delimiter)"'
 +    r'|"(?:\\[\s\S]|[^"\\])*"'
 +    r"|(?<!\w)(?:u8|[uUL])?'(?:\\[^\n]|[^'\\\n])*'"
 +    r'|(?P<identifier>\b(?:GTSAM_UNSTABLE_EXPORT|GTSAM_EXPORT|'
-+    r'IndeterminantLinearSystemException)\b)',
++    r'IndeterminantLinearSystemException)\b)'
++    r'|(?P<deprecated_attr>\[\[[ \t]*deprecated\b)'
++    r'|(?P<test_macro>\bTEST(?:_F)?[ \t]*\()',
 +    re.MULTILINE,
 +)
++
++DOC_COMMENT_MESSAGE = "Use /// for a single-line documentation comment instead of /** ... */."
++
++TEST_COMMENT_MESSAGE = (
++    "Add a short // comment immediately above TEST() "
++    "explaining the behavior being verified."
++)
++
++HUNK_HEADER = re.compile(r"^@@ -\d+(?:,\d+)? \+(?P<start>\d+)(?:,(?P<count>\d+))? @@")
++
++
++def parse_added_ranges(diff_text):
++    """Map each touched file to its added-line (start, end) ranges."""
++    ranges = {}
++    current_file = None
++    for line in diff_text.splitlines():
++        if line.startswith("+++ "):
++            path = line[4:].strip()
++            current_file = path[2:] if path.startswith("b/") else path
++            ranges.setdefault(current_file, [])
++        elif line.startswith("@@") and current_file is not None:
++            match = HUNK_HEADER.match(line)
++            if match and match.group("count") != "0":
++                start = int(match.group("start"))
++                count = int(match.group("count") or "1")
++                ranges[current_file].append((start, start + count - 1))
++    return ranges
++
++
++def parse_deletion_candidate_lines(diff_text):
++    """Map each touched file to the first surviving line after each
++    pure-deletion hunk, for the TEST()-comment check only: a deleted
++    comment leaves the TEST() line itself unchanged, so it never shows
++    up as an added line."""
++    candidates = {}
++    current_file = None
++    for line in diff_text.splitlines():
++        if line.startswith("+++ "):
++            path = line[4:].strip()
++            current_file = path[2:] if path.startswith("b/") else path
++        elif line.startswith("@@") and current_file is not None:
++            match = HUNK_HEADER.match(line)
++            if match and match.group("count") == "0":
++                candidates.setdefault(current_file, set()).add(int(match.group("start")) + 1)
++    return candidates
++
++
++def line_in_ranges(line_number, file_ranges):
++    """Return whether line_number falls in any (start, end) range."""
++    return any(start <= line_number <= end for start, end in file_ranges)
++
++
++def compute_local_diff(root, base=None, pathspecs=None):
++    """Return a unified diff of C++ changes vs base, or the merge base
++    with origin/develop when base is None."""
++    base_args = [base] if base else ["--merge-base", "origin/develop"]
++    pathspecs = pathspecs or ["**/*.cpp", "**/*.h", "**/*.hpp"]
++    cmd = [
++        "git", "diff", *base_args, "--no-ext-diff", "--no-color", "--unified=0",
++        "--diff-filter=AMR", "--", *[f":(glob){spec}" for spec in pathspecs],
++        ":(exclude)gtsam/3rdparty", ":(exclude)wrap", ":(exclude)CppUnitLite",
++    ]
++    return subprocess.run(cmd, cwd=root, capture_output=True, text=True, check=True).stdout
 +
 +
 +def allowed_dependencies(module):
@@ -181923,8 +182801,10 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    return None
 +
 +
-+def check_source(path, source):
-+    """Yield (line number, diagnostic) for each convention violation."""
++def check_source(path, source, style=False):
++    """Yield (line number, diagnostic) for each convention violation.
++    style additionally enables the two comment rules, which have too
++    large a pre-existing backlog to run unconditionally otherwise."""
 +    parts = PurePosixPath(path).parts
 +    stable = path.startswith("gtsam/")
 +    module = parts[1] if stable and len(parts) >= 3 else None
@@ -181934,9 +182814,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +        and not path.endswith(".i")
 +    )
 +    allowed = set(allowed_dependencies(module)) if check_modules else set()
++    lines = source.split("\n")
 +    for token in TOKENS.finditer(source):
 +        header = token.group("header")
 +        identifier = token.group("identifier")
++        deprecated_attr = token.group("deprecated_attr")
++        block_comment = token.group("block_comment")
++        test_macro = token.group("test_macro")
 +        message = None
 +        if header and stable:
 +            include = posixpath.normpath(header)
@@ -181966,18 +182850,65 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +            and path not in DEPRECATED_EXCEPTION_FILES
 +        ):
 +            message = "Use IndeterminateSystemException (the supported spelling)."
++        elif deprecated_attr and PurePosixPath(path).suffix in CPP_SOURCE_SUFFIXES:
++            message = (
++                "Use GTSAM's versioned deprecation mechanism instead of a "
++                "standalone [[deprecated]] attribute: wrap the declaration, "
++                "definition, and any tests in "
++                "#ifdef GTSAM_ALLOW_DEPRECATED_SINCE_V43 with a "
++                "/// @deprecated comment naming the replacement."
++            )
++        elif (
++            style
++            and block_comment
++            and block_comment.startswith("/**")
++            and "\n" not in block_comment
++            and PurePosixPath(path).suffix in CPP_SOURCE_SUFFIXES
++        ):
++            message = DOC_COMMENT_MESSAGE
++        elif (
++            style
++            and test_macro
++            and PurePosixPath(path).suffix in CPP_SOURCE_SUFFIXES
++        ):
++            line_index = source.count("\n", 0, token.start())
++            previous_line = lines[line_index - 1].strip() if line_index > 0 else ""
++            if not previous_line.startswith("//"):
++                message = TEST_COMMENT_MESSAGE
 +
 +        if message:
 +            yield source.count("\n", 0, token.start()) + 1, message
 +
 +
-+def main():
++def main(argv=None):
++    """Full-repo scan by default; --diff compares against origin/develop
++    (or --base <ref>) and limits the core rules to each changed file's
++    full content, not just its added lines. --style opts into the two
++    comment rules, independently of --diff; under --diff, --style's
++    rules are further limited to added lines."""
++    argv = sys.argv[1:] if argv is None else argv
 +    root = Path(__file__).resolve().parents[1]
-+    paths = subprocess.check_output(
-+        ["git", "ls-files", "-z", "--", "gtsam", "gtsam_unstable"], cwd=root
-+    ).decode().split("\0")
++    diff_mode = "--diff" in argv
++    style = "--style" in argv
++    base = argv[argv.index("--base") + 1] if "--base" in argv else None
++
++    if diff_mode:
++        diff_text = compute_local_diff(root, base)
++        ranges = parse_added_ranges(diff_text)
++        deletion_candidates = parse_deletion_candidate_lines(diff_text)
++        paths = sorted(
++            path for path in set(ranges) | set(deletion_candidates)
++            if ranges.get(path) or path in deletion_candidates
++        )
++    else:
++        ranges = None
++        deletion_candidates = {}
++        paths = subprocess.check_output(
++            ["git", "ls-files", "-z", "--", "gtsam", "gtsam_unstable"], cwd=root
++        ).decode().split("\0")
 +
 +    count = 0
++    checked = 0
 +    for path in paths:
 +        if (
 +            not path
@@ -181986,10 +182917,26 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +            or not (root / path).is_file()
 +        ):
 +            continue
-+        for line, message in check_source(path, (root / path).read_text(encoding="utf-8")):
++        checked += 1
++        path_deletion_candidates = deletion_candidates.get(path, set())
++        source = (root / path).read_text(encoding="utf-8")
++        for line, message in check_source(path, source, style=style):
++            if diff_mode:
++                changed = ranges.get(path, [])
++                if message == DOC_COMMENT_MESSAGE:
++                    if not line_in_ranges(line, changed):
++                        continue
++                elif message == TEST_COMMENT_MESSAGE:
++                    if not (
++                        line_in_ranges(line, changed)
++                        or line_in_ranges(line - 1, changed)
++                        or line in path_deletion_candidates
++                    ):
++                        continue
 +            print(f"{path}:{line}: {message}")
 +            count += 1
 +
++    print(f"Checked {checked} file(s).")
 +    if count:
 +        print(f"Found {count} GTSAM code quality violation(s).")
 +        return 1
@@ -182049,12 +182996,24 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    main()
 --- /dev/null
 +++ gtsam-4.3.0/scripts/test_code_quality.py
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,296 @@
 +"""Regression tests for the lightweight GTSAM source checks."""
 +
++import tempfile
 +import unittest
++from pathlib import Path
++from unittest.mock import ANY, patch
 +
-+from check_code_quality import check_source
++from check_code_quality import (
++    DOC_COMMENT_MESSAGE,
++    TEST_COMMENT_MESSAGE,
++    check_source,
++    compute_local_diff,
++    line_in_ranges,
++    main,
++    parse_added_ranges,
++    parse_deletion_candidate_lines,
++)
 +
 +
 +class CodeQualityTest(unittest.TestCase):
@@ -182115,10 +183074,33 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +        self.assertTrue(list(check_source("gtsam/linear/Foo.cpp", f"throw {name}(key);")))
 +        self.assertEqual(list(check_source("gtsam/linear/linearExceptions.h", f"using {name} = IndeterminateSystemException;")), [])
 +
++    def test_deprecated_attribute(self):
++        self.assertTrue(list(check_source(
++            "gtsam/base/Foo.h",
++            '[[deprecated("use Bar instead")]] void Foo();',
++        )))
++        self.assertTrue(list(check_source("gtsam/base/Foo.h", "[[deprecated]] void Foo();")))
++        self.assertEqual(
++            list(check_source(
++                "gtsam/base/Foo.h",
++                "#ifdef GTSAM_ALLOW_DEPRECATED_SINCE_V43\n"
++                "/// @deprecated Use Bar instead.\n"
++                "using Foo = Bar;\n"
++                "#endif",
++            )),
++            [],
++        )
++
++    def test_deprecated_attribute_scoped_to_cpp_files(self):
++        source = '[[deprecated("use Bar instead")]] void Foo();'
++        self.assertEqual(list(check_source("gtsam/base/Foo.i", source)), [])
++        self.assertTrue(list(check_source("gtsam/base/Foo.h", source)))
++
 +    def test_comments_and_literals(self):
 +        source = '''/*
 +#include <gtsam_unstable/foo.h>
 +GTSAM_UNSTABLE_EXPORT
++[[deprecated]]
 +*/
 +// IndeterminantLinearSystemException
 +const char* example = "GTSAM_UNSTABLE_EXPORT";
@@ -182127,6 +183109,186 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +)doc";
 +'''
 +        self.assertEqual(list(check_source("gtsam/base/Foo.h", source)), [])
++
++    def test_single_line_doxygen_comment(self):
++        self.assertTrue(list(check_source("gtsam/base/Foo.h", "/** does a thing */\nint x;", style=True)))
++        self.assertEqual(list(check_source("gtsam/base/Foo.h", "/**\n * does a thing\n */\nint x;", style=True)), [])
++        self.assertEqual(list(check_source("gtsam/base/Foo.h", "/* not doxygen */\nint x;", style=True)), [])
++        self.assertEqual(list(check_source("gtsam/base/Foo.i", "/** does a thing */\nint x;", style=True)), [])
++        self.assertEqual(list(check_source("gtsam/base/Foo.h", "/** does a thing */\nint x;")), [])
++
++    def test_test_macro_comment(self):
++        self.assertTrue(list(check_source("gtsam/base/tests/testFoo.cpp", "TEST(Suite, Case) {\n}\n", style=True)))
++        self.assertEqual(
++            list(check_source(
++                "gtsam/base/tests/testFoo.cpp",
++                "// Verifies the thing.\nTEST(Suite, Case) {\n}\n",
++                style=True,
++            )),
++            [],
++        )
++        self.assertEqual(list(check_source("gtsam/base/tests/testFoo.i", "TEST(Suite, Case) {\n}\n", style=True)), [])
++        self.assertEqual(list(check_source("gtsam/base/tests/testFoo.cpp", "TEST(Suite, Case) {\n}\n")), [])
++
++
++class DiffRangesTest(unittest.TestCase):
++    def test_parse_added_ranges_simple_hunk(self):
++        diff = """diff --git a/gtsam/base/Foo.h b/gtsam/base/Foo.h
++--- a/gtsam/base/Foo.h
+++++ b/gtsam/base/Foo.h
++@@ -10,0 +11,2 @@
+++added line one
+++added line two
++"""
++        self.assertEqual(parse_added_ranges(diff), {"gtsam/base/Foo.h": [(11, 12)]})
++
++    def test_parse_added_ranges_zero_count_hunk_is_a_pure_deletion(self):
++        diff = """diff --git a/gtsam/base/Foo.cpp b/gtsam/base/Foo.cpp
++--- a/gtsam/base/Foo.cpp
+++++ b/gtsam/base/Foo.cpp
++@@ -5,2 +5,0 @@
++-removed line one
++-removed line two
++"""
++        self.assertEqual(parse_added_ranges(diff), {"gtsam/base/Foo.cpp": []})
++
++    def test_line_in_ranges(self):
++        self.assertTrue(line_in_ranges(12, [(11, 12)]))
++        self.assertFalse(line_in_ranges(5, [(11, 12)]))
++
++
++class DeletionCandidateLinesTest(unittest.TestCase):
++    def test_pure_deletion_hunk_yields_the_first_surviving_line(self):
++        diff = """diff --git a/gtsam/base/tests/testFoo.cpp b/gtsam/base/tests/testFoo.cpp
++--- a/gtsam/base/tests/testFoo.cpp
+++++ b/gtsam/base/tests/testFoo.cpp
++@@ -5 +4,0 @@ line4
++-// Verifies the expected result.
++"""
++        self.assertEqual(
++            parse_deletion_candidate_lines(diff), {"gtsam/base/tests/testFoo.cpp": {5}},
++        )
++
++    def test_deletion_at_the_start_of_the_file(self):
++        diff = """diff --git a/gtsam/base/tests/testFoo.cpp b/gtsam/base/tests/testFoo.cpp
++--- a/gtsam/base/tests/testFoo.cpp
+++++ b/gtsam/base/tests/testFoo.cpp
++@@ -1 +0,0 @@
++-// Verifies the expected result.
++"""
++        self.assertEqual(
++            parse_deletion_candidate_lines(diff), {"gtsam/base/tests/testFoo.cpp": {1}},
++        )
++
++    def test_a_non_deletion_hunk_yields_no_candidates(self):
++        diff = """diff --git a/gtsam/base/Foo.h b/gtsam/base/Foo.h
++--- a/gtsam/base/Foo.h
+++++ b/gtsam/base/Foo.h
++@@ -10,0 +11,2 @@
+++added line one
+++added line two
++"""
++        self.assertEqual(parse_deletion_candidate_lines(diff), {})
++
++
++class ComputeLocalDiffTest(unittest.TestCase):
++    def test_uses_merge_base_origin_develop_by_default(self):
++        with patch("check_code_quality.subprocess.run") as run:
++            run.return_value.stdout = "diff text"
++            self.assertEqual(compute_local_diff("/repo"), "diff text")
++            args = run.call_args.args[0]
++            self.assertIn("--merge-base", args)
++            self.assertIn("origin/develop", args)
++
++    def test_uses_explicit_base_when_given(self):
++        with patch("check_code_quality.subprocess.run") as run:
++            run.return_value.stdout = ""
++            compute_local_diff("/repo", base="abc123")
++            args = run.call_args.args[0]
++            self.assertIn("abc123", args)
++            self.assertNotIn("--merge-base", args)
++
++
++class MainDiffModeTest(unittest.TestCase):
++    def test_diff_mode_computes_its_own_diff(self):
++        with patch("check_code_quality.compute_local_diff", return_value="") as diff_mock:
++            self.assertEqual(main(["--diff"]), 0)
++            diff_mock.assert_called_once_with(ANY, None)
++
++    def test_diff_mode_forwards_an_explicit_base(self):
++        with patch("check_code_quality.compute_local_diff", return_value="") as diff_mock:
++            self.assertEqual(main(["--diff", "--base", "abc123"]), 0)
++            diff_mock.assert_called_once_with(ANY, "abc123")
++
++    def test_deleting_the_comment_above_an_unchanged_test_is_caught(self):
++        with tempfile.TemporaryDirectory() as tmp_dir:
++            root = Path(tmp_dir)
++            test_path = root / "gtsam" / "base" / "tests" / "testFoo.cpp"
++            test_path.parent.mkdir(parents=True)
++            test_path.write_text("line1\nline2\nTEST(Suite, Case) {\n}\n")
++            diff = (
++                "diff --git a/gtsam/base/tests/testFoo.cpp b/gtsam/base/tests/testFoo.cpp\n"
++                "--- a/gtsam/base/tests/testFoo.cpp\n"
++                "+++ b/gtsam/base/tests/testFoo.cpp\n"
++                "@@ -3 +2,0 @@ line2\n"
++                "-// Verifies the expected result.\n"
++            )
++            with patch("check_code_quality.__file__", str(root / "scripts" / "check_code_quality.py")), \
++                 patch("check_code_quality.compute_local_diff", return_value=diff), \
++                 patch("check_code_quality.print") as print_mock:
++                self.assertEqual(main(["--diff", "--style"]), 1)
++            printed = " ".join(str(call.args[0]) for call in print_mock.call_args_list)
++            self.assertIn("gtsam/base/tests/testFoo.cpp:3", printed)
++            self.assertIn(TEST_COMMENT_MESSAGE, printed)
++
++    def test_replacing_the_comment_with_a_blank_line_is_caught(self):
++        with tempfile.TemporaryDirectory() as tmp_dir:
++            root = Path(tmp_dir)
++            test_path = root / "gtsam" / "base" / "tests" / "testFoo.cpp"
++            test_path.parent.mkdir(parents=True)
++            test_path.write_text("line1\nline2\n\nTEST(Suite, Case) {\n}\n")
++            diff = (
++                "diff --git a/gtsam/base/tests/testFoo.cpp b/gtsam/base/tests/testFoo.cpp\n"
++                "--- a/gtsam/base/tests/testFoo.cpp\n"
++                "+++ b/gtsam/base/tests/testFoo.cpp\n"
++                "@@ -3 +3 @@\n"
++                "-// Verifies the expected result.\n"
++                "+\n"
++            )
++            with patch("check_code_quality.__file__", str(root / "scripts" / "check_code_quality.py")), \
++                 patch("check_code_quality.compute_local_diff", return_value=diff), \
++                 patch("check_code_quality.print") as print_mock:
++                self.assertEqual(main(["--diff", "--style"]), 1)
++            printed = " ".join(str(call.args[0]) for call in print_mock.call_args_list)
++            self.assertIn("gtsam/base/tests/testFoo.cpp:4", printed)
++            self.assertIn(TEST_COMMENT_MESSAGE, printed)
++
++    def test_core_violation_on_unchanged_line_fails_while_style_violation_does_not(self):
++        with tempfile.TemporaryDirectory() as tmp_dir:
++            root = Path(tmp_dir)
++            foo_path = root / "gtsam" / "base" / "Foo.h"
++            foo_path.parent.mkdir(parents=True)
++            foo_path.write_text(
++                "// header comment\n"
++                '[[deprecated("old")]] void Foo();\n'
++                "/** does a thing */\n"
++                "int x;\n"
++                "int y;\n"
++            )
++            diff = (
++                "diff --git a/gtsam/base/Foo.h b/gtsam/base/Foo.h\n"
++                "--- a/gtsam/base/Foo.h\n"
++                "+++ b/gtsam/base/Foo.h\n"
++                "@@ -4,0 +5 @@ int x;\n"
++                "+int y;\n"
++            )
++            with patch("check_code_quality.__file__", str(root / "scripts" / "check_code_quality.py")), \
++                 patch("check_code_quality.compute_local_diff", return_value=diff), \
++                 patch("check_code_quality.print") as print_mock:
++                self.assertEqual(main(["--diff", "--style"]), 1)
++            printed = " ".join(str(call.args[0]) for call in print_mock.call_args_list)
++            self.assertIn("gtsam/base/Foo.h:2", printed)
++            self.assertNotIn(DOC_COMMENT_MESSAGE, printed)
 +
 +
 +if __name__ == "__main__":
