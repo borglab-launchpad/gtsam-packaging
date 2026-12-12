@@ -1,3 +1,12 @@
+gtsam (4.3.0-0ubuntu14~98.gbp75d72a) resolute; urgency=medium
+
+  ** SNAPSHOT build @75d72a230af133e91d836d939d5848a15b25f811 **
+
+  * updated changelog and patch files for snapshot 4.3.0-0ubuntu14~97.gbp94cd69
+  * modified changelog for distro noble
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Sat, 12 Dec 2026 06:20:06 +0000
+
 gtsam (4.3.0-0ubuntu14~97.gbp94cd69) noble; urgency=medium
 
   ** SNAPSHOT build @94cd69f111b001f110a5f5a70dfef5e3f32ad551 **
