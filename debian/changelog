@@ -1,10 +1,23 @@
-gtsam-no-tbb (4.3.0-0ubuntu16~117.gbp4b5e33) UNRELEASED; urgency=medium
+gtsam-no-tbb (4.3.0-0ubuntu16~118.gbp038818) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @03881875dc187a43c3e4e919f825b063a25eb277 **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @4b5e335843535b91394f64c4822c77d9b67f24e9 **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Sun, 13 Dec 2026 18:50:29 +0000
+  [ Bayram Gök ]
+  * Allow paired aiding-noise experiments in AUV scenario examples
+  * Document the paired aiding test using GTSAM source conventions
+
+  [ Frank Dellaert ]
+  * Share localization graph setup and clarify the SDP comparison
+  * Check feasible graph errors and report primal discrepancies separately
+  * Import only the IMU scenario names used by testAidingNoise
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Sun, 13 Dec 2026 21:11:53 +0000
 
 gtsam-no-tbb (4.3.0-0ubuntu16~116.gbp3e9165) resolute; urgency=medium
 
