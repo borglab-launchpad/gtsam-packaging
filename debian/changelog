@@ -1,10 +1,21 @@
-gtsam (4.3.0-0ubuntu14~102.gbp00540d) UNRELEASED; urgency=medium
+gtsam (4.3.0-0ubuntu14~103.gbp248f0d) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @248f0d5592d74745bec7f093bdcc8074a9a4821a **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @00540dd76c4cc0436631e621f93942ed48bf9470 **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Sat, 12 Dec 2026 21:57:32 +0000
+  [ inuex35 ]
+  * navigation: add batched single-difference Doppler factors
+  * docs(navigation): add SingleDifferenceDopplerFactor user guide and example notebooks
+
+  [ Frank Dellaert ]
+  * Reuse precomputed Doppler observations for single differences
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Sun, 13 Dec 2026 04:22:57 +0000
 
 gtsam (4.3.0-0ubuntu14~101.gbpd6f145) resolute; urgency=medium
 

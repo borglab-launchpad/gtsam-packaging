@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Borglab Builder <borglab.launchpad@gmail.com>
-Date: Dec, 12 2026 21:55:20 +0000
+Date: Dec, 13 2026 04:22:58 +0000
 Subject: [PATCH] <short summary of the patch>
 
 TODO: Put a short summary on the line above and replace this paragraph
@@ -71652,13 +71652,14 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  }  // namespace gtsam
 --- gtsam-4.3.0.orig/gtsam/navigation/DopplerFactor.cpp
 +++ gtsam-4.3.0/gtsam/navigation/DopplerFactor.cpp
-@@ -17,14 +17,168 @@
+@@ -17,14 +17,169 @@
  
  #include "DopplerFactor.h"
  
 +#include <gtsam/linear/JacobianFactor.h>
 +
 +#include <array>
++#include <cmath>
  #include <stdexcept>
 +#include <utility>
  
@@ -71821,7 +71822,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  DopplerFactor::DopplerFactor(const Key velocityKey, const Key clockBiasPrevKey,
                               const Key clockBiasCurrKey,
                               const double measuredDoppler,
-@@ -34,104 +188,113 @@ DopplerFactor::DopplerFactor(const Key v
+@@ -34,104 +189,113 @@ DopplerFactor::DopplerFactor(const Key v
                               const Point3& receiverPosition, const double dt,
                               const double satelliteClockDrift,
                               const SharedNoiseModel& model)
@@ -72008,7 +72009,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
  DopplerFactorArm::DopplerFactorArm(
      const Key poseKey, const Key velocityKey, const Key clockBiasPrevKey,
-@@ -140,17 +303,13 @@ DopplerFactorArm::DopplerFactorArm(
+@@ -140,17 +304,13 @@ DopplerFactorArm::DopplerFactorArm(
      const Point3& satelliteVelocity, const Point3& receiverPosition,
      const Point3& leverArm, const Point3& angularVelocity, const double dt,
      const double satelliteClockDrift, const SharedNoiseModel& model)
@@ -72033,7 +72034,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  }
  
  DopplerFactorArm::DopplerFactorArm(
-@@ -161,105 +320,112 @@ DopplerFactorArm::DopplerFactorArm(
+@@ -161,105 +321,462 @@ DopplerFactorArm::DopplerFactorArm(
      const Point3& leverArm, const Pose3& ecef_T_nav,
      const Point3& angularVelocity, const double dt,
      const double satelliteClockDrift, const SharedNoiseModel& model)
@@ -72212,8 +72213,358 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    throw std::out_of_range("DopplerFactorArm has no measurements");
 +  }
 +  return measurements_.front().los;
++}
++
++namespace {
++
++Vector evaluateSingleDifferenceResiduals(
++    const Vector3& antennaVelEcef,
++    const std::vector<SingleDifferenceDopplerMeasurement>& measurements,
++    OptionalMatrixType H_velEcef) {
++  const auto numMeas = static_cast<Eigen::Index>(measurements.size());
++  Vector errors(numMeas);
++  if (H_velEcef) H_velEcef->resize(numMeas, 3);
++  for (Eigen::Index i = 0; i < numMeas; ++i) {
++    const auto& meas = measurements[static_cast<size_t>(i)];
++    errors(i) = meas.residual(antennaVelEcef);
++    if (H_velEcef) H_velEcef->row(i) = meas.velocityGradient.transpose();
++  }
++  return errors;
++}
++
++GaussianFactor::shared_ptr linearizeSingleDifferenceDoppler(
++    const KeyVector& keys,
++    const std::vector<SingleDifferenceDopplerMeasurement>& measurements,
++    const noiseModel::mEstimator::Base::shared_ptr& robust,
++    const Vector3& antennaVelocity, const Matrix3* Hrot = nullptr,
++    const Matrix3* Rvel = nullptr) {
++  const auto n = static_cast<Eigen::Index>(measurements.size());
++  VerticalBlockMatrix Ab = Hrot
++                               ? VerticalBlockMatrix(std::array{6, 3}, n, true)
++                               : VerticalBlockMatrix(std::array{3}, n, true);
++  const int velocityBlock = Hrot ? 1 : 0;
++  auto velocity = Ab(velocityBlock);
++  auto b = Ab(velocityBlock + 1);
++  if (Hrot) Ab(0).rightCols<3>().setZero();
++  for (Eigen::Index i = 0; i < n; ++i) {
++    const auto& meas = measurements[static_cast<size_t>(i)];
++    const double residual = meas.residual(antennaVelocity);
++    const double scale = gnss::whitenRow(residual, meas.sigma, robust, b(i, 0));
++    const Matrix13 row = scale * meas.velocityGradient.transpose();
++    if (Hrot) Ab(0).row(i).head<3>() = row * (*Hrot);
++    if (Rvel) {
++      velocity.row(i) = row * (*Rvel);
++    } else {
++      velocity.row(i) = row;
++    }
++  }
++  return std::make_shared<JacobianFactor>(keys, std::move(Ab), nullptr);
++}
++
++}  // namespace
++
++//***************************************************************************
++// SingleDifferenceDopplerMeasurement
++//***************************************************************************
++SingleDifferenceDopplerMeasurement::SingleDifferenceDopplerMeasurement(
++    const DopplerMeasurement& target, const DopplerMeasurement& reference)
++    : SingleDifferenceDopplerMeasurement(
++          target, reference, std::hypot(target.sigma, reference.sigma)) {}
++
++SingleDifferenceDopplerMeasurement::SingleDifferenceDopplerMeasurement(
++    const double measuredDopplerTarget, const double measuredDopplerRef,
++    const double wavelengthTarget, const double wavelengthRef,
++    const Point3& satellitePosTarget, const Point3& satelliteVelTarget,
++    const Point3& satellitePosRef, const Point3& satelliteVelRef,
++    const Point3& receiverPosition, const double satelliteClkDriftTarget,
++    const double satelliteClkDriftRef, const double sigma)
++    : SingleDifferenceDopplerMeasurement(
++          DopplerMeasurement(measuredDopplerTarget, wavelengthTarget,
++                             satellitePosTarget, satelliteVelTarget,
++                             receiverPosition, satelliteClkDriftTarget),
++          DopplerMeasurement(measuredDopplerRef, wavelengthRef, satellitePosRef,
++                             satelliteVelRef, receiverPosition,
++                             satelliteClkDriftRef),
++          sigma) {}
++
++SingleDifferenceDopplerMeasurement::SingleDifferenceDopplerMeasurement(
++    const DopplerMeasurement& target, const DopplerMeasurement& reference,
++    double sigma)
++    : offset((target.satelliteRate - target.measRangeRate) -
++             (reference.satelliteRate - reference.measRangeRate)),
++      velocityGradient(target.velocityGradient - reference.velocityGradient),
++      sigma(sigma) {
++  if (!(sigma > 0.0)) {
++    throw std::invalid_argument(
++        "SingleDifferenceDopplerMeasurement: sigma must be positive");
++  }
++}
++
++void SingleDifferenceDopplerMeasurement::print(const std::string& s) const {
++  if (!s.empty()) std::cout << s << '\n';
++  gtsam::print(offset, "  offset (m/s): ");
++  gtsam::print(Vector(velocityGradient), "  velocity gradient (ECEF): ");
++  gtsam::print(sigma, "  sigma (m/s): ");
++}
++
++bool SingleDifferenceDopplerMeasurement::equals(
++    const SingleDifferenceDopplerMeasurement& other, double tol) const {
++  return traits<double>::Equals(offset, other.offset, tol) &&
++         traits<Vector3>::Equals(velocityGradient, other.velocityGradient,
++                                 tol) &&
++         traits<double>::Equals(sigma, other.sigma, tol);
++}
++
++//***************************************************************************
++// SingleDifferenceDopplerFactor
++//***************************************************************************
++SingleDifferenceDopplerFactor::SingleDifferenceDopplerFactor(
++    const Key velocityKey,
++    std::vector<SingleDifferenceDopplerMeasurement> measurements,
++    const noiseModel::mEstimator::Base::shared_ptr& robust)
++    : Base(KeyVector{velocityKey}),
++      measurements_(std::move(measurements)),
++      robust_(robust) {}
++
++SingleDifferenceDopplerFactor::SingleDifferenceDopplerFactor(
++    const Key velocityKey, const double measuredDopplerTarget,
++    const double measuredDopplerRef, const double wavelengthTarget,
++    const double wavelengthRef, const Point3& satellitePosTarget,
++    const Point3& satelliteVelTarget, const Point3& satellitePosRef,
++    const Point3& satelliteVelRef, const Point3& receiverPosition,
++    const double satelliteClkDriftTarget, const double satelliteClkDriftRef,
++    const SharedNoiseModel& model)
++    : SingleDifferenceDopplerFactor(velocityKey) {
++  double sigma = 1.0;
++  gnss::extractScalarNoiseModel(model, sigma, robust_);
++  measurements_.emplace_back(
++      measuredDopplerTarget, measuredDopplerRef, wavelengthTarget,
++      wavelengthRef, satellitePosTarget, satelliteVelTarget, satellitePosRef,
++      satelliteVelRef, receiverPosition, satelliteClkDriftTarget,
++      satelliteClkDriftRef, sigma);
++}
++
++void SingleDifferenceDopplerFactor::add(
++    const SingleDifferenceDopplerMeasurement& measurement) {
++  measurements_.push_back(measurement);
++}
++
++void SingleDifferenceDopplerFactor::print(
++    const std::string& s, const KeyFormatter& keyFormatter) const {
++  Base::print(s, keyFormatter);
++  std::cout << "  measurements: " << measurements_.size() << '\n';
++  for (const auto& meas : measurements_) {
++    meas.print();
++  }
++  if (robust_) robust_->print("  robust: ");
++}
++
++bool SingleDifferenceDopplerFactor::equals(const NonlinearFactor& expected,
++                                           double tol) const {
++  const This* e = dynamic_cast<const This*>(&expected);
++  return e != nullptr && Base::equals(*e, tol) &&
++         gnss::measurementsEqual(measurements_, e->measurements_, tol) &&
++         gnss::robustEquals(robust_, e->robust_, tol);
++}
++
++Vector SingleDifferenceDopplerFactor::evaluateError(
++    const Vector3& velocity, OptionalMatrixType Hvelocity) const {
++  return evaluateSingleDifferenceResiduals(velocity, measurements_, Hvelocity);
++}
++
++double SingleDifferenceDopplerFactor::error(const Values& values) const {
++  if (measurements_.empty()) return 0.0;
++  const auto& vAnt = values.at<Vector3>(keys_[0]);
++  return gnss::batchedError(measurements_, robust_, [&](const auto& meas) {
++    return meas.residual(vAnt);
++  });
++}
++
++GaussianFactor::shared_ptr SingleDifferenceDopplerFactor::linearize(
++    const Values& values) const {
++  if (measurements_.empty()) {
++    return std::make_shared<JacobianFactor>();
++  }
++  const auto& vAnt = values.at<Vector3>(keys_[0]);
++  return linearizeSingleDifferenceDoppler(keys_, measurements_, robust_, vAnt);
++}
++
++double SingleDifferenceDopplerFactor::offset() const {
++  if (measurements_.empty()) {
++    throw std::out_of_range("SingleDifferenceDopplerFactor has no measurements");
++  }
++  return measurements_.front().offset;
++}
++
++const Point3& SingleDifferenceDopplerFactor::velocityCoefficient() const {
++  if (measurements_.empty()) {
++    throw std::out_of_range("SingleDifferenceDopplerFactor has no measurements");
++  }
++  return measurements_.front().velocityGradient;
++}
++
++//***************************************************************************
++// SingleDifferenceDopplerFactorArm
++//***************************************************************************
++SingleDifferenceDopplerFactorArm::SingleDifferenceDopplerFactorArm(
++    const Key poseKey, const Key velocityKey, const Point3& leverArm,
++    const Point3& angularVelocity,
++    std::vector<SingleDifferenceDopplerMeasurement> measurements,
++    const noiseModel::mEstimator::Base::shared_ptr& robust)
++    : Base(KeyVector{poseKey, velocityKey}),
++      arm_(leverArm),
++      leverVel_(angularVelocity.cross(leverArm)),
++      measurements_(std::move(measurements)),
++      robust_(robust) {}
++
++SingleDifferenceDopplerFactorArm::SingleDifferenceDopplerFactorArm(
++    const Key poseKey, const Key velocityKey, const Point3& leverArm,
++    const Pose3& ecef_T_nav, const Point3& angularVelocity,
++    std::vector<SingleDifferenceDopplerMeasurement> measurements,
++    const noiseModel::mEstimator::Base::shared_ptr& robust)
++    : Base(KeyVector{poseKey, velocityKey}),
++      arm_(leverArm, ecef_T_nav),
++      leverVel_(angularVelocity.cross(leverArm)),
++      measurements_(std::move(measurements)),
++      robust_(robust) {}
++
++SingleDifferenceDopplerFactorArm::SingleDifferenceDopplerFactorArm(
++    const Key poseKey, const Key velocityKey,
++    const double measuredDopplerTarget, const double measuredDopplerRef,
++    const double wavelengthTarget, const double wavelengthRef,
++    const Point3& satellitePosTarget, const Point3& satelliteVelTarget,
++    const Point3& satellitePosRef, const Point3& satelliteVelRef,
++    const Point3& receiverPosition, const Point3& leverArm,
++    const Point3& angularVelocity, const double satelliteClkDriftTarget,
++    const double satelliteClkDriftRef, const SharedNoiseModel& model)
++    : SingleDifferenceDopplerFactorArm(poseKey, velocityKey, leverArm,
++                                       angularVelocity) {
++  double sigma = 1.0;
++  gnss::extractScalarNoiseModel(model, sigma, robust_);
++  measurements_.emplace_back(
++      measuredDopplerTarget, measuredDopplerRef, wavelengthTarget,
++      wavelengthRef, satellitePosTarget, satelliteVelTarget, satellitePosRef,
++      satelliteVelRef, receiverPosition, satelliteClkDriftTarget,
++      satelliteClkDriftRef, sigma);
++}
++
++SingleDifferenceDopplerFactorArm::SingleDifferenceDopplerFactorArm(
++    const Key poseKey, const Key velocityKey,
++    const double measuredDopplerTarget, const double measuredDopplerRef,
++    const double wavelengthTarget, const double wavelengthRef,
++    const Point3& satellitePosTarget, const Point3& satelliteVelTarget,
++    const Point3& satellitePosRef, const Point3& satelliteVelRef,
++    const Point3& receiverPosition, const Point3& leverArm,
++    const Pose3& ecef_T_nav, const Point3& angularVelocity,
++    const double satelliteClkDriftTarget, const double satelliteClkDriftRef,
++    const SharedNoiseModel& model)
++    : SingleDifferenceDopplerFactorArm(poseKey, velocityKey, leverArm,
++                                       ecef_T_nav, angularVelocity) {
++  double sigma = 1.0;
++  gnss::extractScalarNoiseModel(model, sigma, robust_);
++  measurements_.emplace_back(
++      measuredDopplerTarget, measuredDopplerRef, wavelengthTarget,
++      wavelengthRef, satellitePosTarget, satelliteVelTarget, satellitePosRef,
++      satelliteVelRef, receiverPosition, satelliteClkDriftTarget,
++      satelliteClkDriftRef, sigma);
++}
++
++void SingleDifferenceDopplerFactorArm::add(
++    const SingleDifferenceDopplerMeasurement& measurement) {
++  measurements_.push_back(measurement);
++}
++
++void SingleDifferenceDopplerFactorArm::print(
++    const std::string& s, const KeyFormatter& keyFormatter) const {
++  Base::print(s, keyFormatter);
++  gtsam::print(Vector(arm_.b), "lever arm (body m): ");
++  gtsam::print(Vector(leverVel_), "lever velocity omega x b (m/s): ");
++  if (arm_.ecef_T_nav) arm_.ecef_T_nav->print("ecef_T_nav: ");
++  std::cout << "  measurements: " << measurements_.size() << '\n';
++  for (const auto& meas : measurements_) {
++    meas.print();
++  }
++  if (robust_) robust_->print("  robust: ");
++}
++
++bool SingleDifferenceDopplerFactorArm::equals(const NonlinearFactor& expected,
++                                              double tol) const {
++  const This* e = dynamic_cast<const This*>(&expected);
++  return e != nullptr && Base::equals(*e, tol) && arm_.equals(e->arm_, tol) &&
++         traits<Point3>::Equals(leverVel_, e->leverVel_, tol) &&
++         gnss::measurementsEqual(measurements_, e->measurements_, tol) &&
++         gnss::robustEquals(robust_, e->robust_, tol);
++}
++
++Vector SingleDifferenceDopplerFactorArm::evaluateError(
++    const Pose3& pose, const Vector3& velocity, OptionalMatrixType Hpose,
++    OptionalMatrixType Hvelocity) const {
++  Matrix3 Hrot, Rvel;
++  const Vector3 vAnt = computeAntennaVelocityEcef(
++      arm_, leverVel_, pose, velocity, Hpose ? &Hrot : nullptr,
++      Hvelocity ? &Rvel : nullptr);
++
++  Matrix H_ant;
++  const bool needAntJac = (Hpose != nullptr) || (Hvelocity != nullptr);
++  const Vector errors = evaluateSingleDifferenceResiduals(
++      vAnt, measurements_, needAntJac ? &H_ant : nullptr);
++
++  if (Hpose) {
++    Hpose->resize(H_ant.rows(), 6);
++    Hpose->leftCols<3>().noalias() = H_ant * Hrot;
++    Hpose->rightCols<3>().setZero();
++  }
++  if (Hvelocity) {
++    if (arm_.ecef_T_nav) {
++      Hvelocity->noalias() = H_ant * Rvel;
++    } else {
++      *Hvelocity = std::move(H_ant);
++    }
++  }
++  return errors;
++}
++
++double SingleDifferenceDopplerFactorArm::error(const Values& values) const {
++  if (measurements_.empty()) return 0.0;
++  const Vector3 vAnt = computeAntennaVelocityEcef(
++      arm_, leverVel_, values.at<Pose3>(keys_[0]),
++      values.at<Vector3>(keys_[1]));
++  return gnss::batchedError(measurements_, robust_, [&](const auto& meas) {
++    return meas.residual(vAnt);
++  });
  }
  
++GaussianFactor::shared_ptr SingleDifferenceDopplerFactorArm::linearize(
++    const Values& values) const {
++  if (measurements_.empty()) {
++    return std::make_shared<JacobianFactor>();
++  }
++  Matrix3 Hrot, Rvel;
++  const Vector3 vAnt = computeAntennaVelocityEcef(
++      arm_, leverVel_, values.at<Pose3>(keys_[0]), values.at<Vector3>(keys_[1]),
++      &Hrot, &Rvel);
++  return linearizeSingleDifferenceDoppler(keys_, measurements_, robust_, vAnt,
++                                          &Hrot,
++                                          arm_.ecef_T_nav ? &Rvel : nullptr);
++}
++
++double SingleDifferenceDopplerFactorArm::offset() const {
++  if (measurements_.empty()) {
++    throw std::out_of_range(
++        "SingleDifferenceDopplerFactorArm has no measurements");
++  }
++  return measurements_.front().offset;
++}
++
++const Point3& SingleDifferenceDopplerFactorArm::velocityCoefficient() const {
++  if (measurements_.empty()) {
++    throw std::out_of_range(
++        "SingleDifferenceDopplerFactorArm has no measurements");
++  }
++  return measurements_.front().velocityGradient;
++}
++
++
  }  // namespace gtsam
 --- gtsam-4.3.0.orig/gtsam/navigation/DopplerFactor.h
 +++ gtsam-4.3.0/gtsam/navigation/DopplerFactor.h
@@ -72661,6 +73012,351 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    }
  #endif
  };
+@@ -288,4 +369,344 @@ class GTSAM_EXPORT DopplerFactorArm
+ template <>
+ struct traits<DopplerFactorArm> : public Testable<DopplerFactorArm> {};
+ 
++/**
++ * Single-difference satellite Doppler observation for
++ * SingleDifferenceDopplerFactor[Arm].
++ *
++ * Precomputes the Sagnac-aware line-of-sight difference and Earth-rotation
++ * (Sagnac) range-rate coefficients for a target/reference satellite pair at
++ * construction time so repeated error and Jacobian evaluations avoid redundant
++ * geometry work.
++ *
++ * @ingroup navigation
++ */
++struct GTSAM_EXPORT SingleDifferenceDopplerMeasurement {
++  double offset = 0.0;  ///< v_r-independent range-rate term [m/s].
++  Vector3 velocityGradient{0, 0, 0};  ///< Coefficient of receiver velocity.
++  double sigma = 1.0;                 ///< 1-D range-rate std dev [m/s], > 0.
++
++  SingleDifferenceDopplerMeasurement() = default;
++
++  /**
++   * Difference two observations from the same epoch (target minus reference).
++   * Reuse the reference across targets. Assuming independent observations,
++   * the pair's standard deviation is hypot(target.sigma, reference.sigma).
++   */
++  SingleDifferenceDopplerMeasurement(const DopplerMeasurement& target,
++                                     const DopplerMeasurement& reference);
++
++  /**
++   * Construct a SingleDifferenceDopplerMeasurement for a target/reference pair.
++   *
++   * @param measuredDopplerTarget   Measured Doppler for target satellite [Hz].
++   * @param measuredDopplerRef      Measured Doppler for reference sat [Hz].
++   * @param wavelengthTarget        Target carrier wavelength [m/cycle].
++   * @param wavelengthRef           Reference carrier wavelength [m/cycle].
++   * @param satellitePosTarget      Target satellite ECEF position [m].
++   * @param satelliteVelTarget      Target satellite ECEF velocity [m/s].
++   * @param satellitePosRef         Reference satellite ECEF position [m].
++   * @param satelliteVelRef         Reference satellite ECEF velocity [m/s].
++   * @param receiverPosition        Nominal receiver ECEF position [m].
++   * @param satelliteClkDriftTarget Target satellite clock drift [s/s].
++   * @param satelliteClkDriftRef    Reference satellite clock drift [s/s].
++   * @param sigma                   1-D range-rate std dev [m/s], > 0.
++   */
++  SingleDifferenceDopplerMeasurement(
++      double measuredDopplerTarget, double measuredDopplerRef,
++      double wavelengthTarget, double wavelengthRef,
++      const Point3& satellitePosTarget, const Point3& satelliteVelTarget,
++      const Point3& satellitePosRef, const Point3& satelliteVelRef,
++      const Point3& receiverPosition, double satelliteClkDriftTarget = 0.0,
++      double satelliteClkDriftRef = 0.0, double sigma = 1.0);
++
++  /// Predicted minus measured single-difference range rate [m/s].
++  double residual(const Vector3& velocity) const {
++    return offset + velocityGradient.dot(velocity);
++  }
++
++  /// Print the measurement.
++  void print(const std::string& s = "") const;
++
++  /// Check equality up to a tolerance.
++  bool equals(const SingleDifferenceDopplerMeasurement& other,
++              double tol = 1e-9) const;
++
++ private:
++  /// Form the difference with a specified pair standard deviation.
++  SingleDifferenceDopplerMeasurement(const DopplerMeasurement& target,
++                                     const DopplerMeasurement& reference,
++                                     double sigma);
++
++#if GTSAM_ENABLE_BOOST_SERIALIZATION
++  friend class boost::serialization::access;
++  template <class ARCHIVE>
++  void serialize(ARCHIVE& ar, const unsigned int /*version*/) {
++    ar& BOOST_SERIALIZATION_NVP(offset);
++    ar& BOOST_SERIALIZATION_NVP(velocityGradient);
++    ar& BOOST_SERIALIZATION_NVP(sigma);
++  }
++#endif
++};
++
++template <>
++struct traits<SingleDifferenceDopplerMeasurement>
++    : public Testable<SingleDifferenceDopplerMeasurement> {};
++
++/**
++ * Single-difference GNSS Doppler (range-rate) factor batching all satellite
++ * pairs observed at one epoch.
++ *
++ * Each measurement forms the difference between two satellite range-rate
++ * observations (target - reference), which cancels the receiver clock drift
++ * and leaves the receiver ECEF velocity:
++ *
++ *   error_i = offset_i + velocityGradient_i . v_r
++ *
++ * Construct with a vector of SingleDifferenceDopplerMeasurements or
++ * incrementally via add(). Each pair is weighted independently by its own
++ * sigma (a diagonal approximation that neglects off-diagonal covariance when
++ * pairs share a reference satellite). When an optional M-estimator is provided,
++ * per-measurement IRLS weights are applied independently to each residual so a
++ * single outlier does not downweight clean pairs in the same epoch.
++ *
++ * Keys: [velocity (Vector3, ECEF m/s)].
++ *
++ * @ingroup navigation
++ */
++class GTSAM_EXPORT SingleDifferenceDopplerFactor : public NonlinearFactor {
++ private:
++  typedef NonlinearFactor Base;
++
++  std::vector<SingleDifferenceDopplerMeasurement> measurements_;
++  noiseModel::mEstimator::Base::shared_ptr robust_;
++
++ public:
++  typedef std::shared_ptr<SingleDifferenceDopplerFactor> shared_ptr;
++  typedef SingleDifferenceDopplerFactor This;
++
++  /// Default constructor - only use for serialization.
++  SingleDifferenceDopplerFactor() = default;
++  ~SingleDifferenceDopplerFactor() override = default;
++
++  /// Construct a batched SingleDifferenceDopplerFactor from measurements.
++  SingleDifferenceDopplerFactor(
++      Key velocityKey,
++      std::vector<SingleDifferenceDopplerMeasurement> measurements = {},
++      const noiseModel::mEstimator::Base::shared_ptr& robust = nullptr);
++
++  /**
++   * Construct a single-pair SingleDifferenceDopplerFactor (scalar convenience
++   * constructor; prefer the batched constructor or add() for multi-pair
++   * epochs).
++   */
++  SingleDifferenceDopplerFactor(
++      Key velocityKey, double measuredDopplerTarget, double measuredDopplerRef,
++      double wavelengthTarget, double wavelengthRef,
++      const Point3& satellitePosTarget, const Point3& satelliteVelTarget,
++      const Point3& satellitePosRef, const Point3& satelliteVelRef,
++      const Point3& receiverPosition, double satelliteClkDriftTarget = 0.0,
++      double satelliteClkDriftRef = 0.0,
++      const SharedNoiseModel& model = noiseModel::Unit::Create(1));
++
++  /// Add a single-difference Doppler measurement to this epoch.
++  void add(const SingleDifferenceDopplerMeasurement& measurement);
++
++  /// Total residual dimension (one scalar residual per measurement).
++  size_t dim() const override { return measurements_.size(); }
++
++  /// Stored single-difference measurements.
++  const std::vector<SingleDifferenceDopplerMeasurement>& measurements() const {
++    return measurements_;
++  }
++
++  /// Optional per-measurement robust M-estimator.
++  const noiseModel::mEstimator::Base::shared_ptr& robust() const {
++    return robust_;
++  }
++
++  gtsam::NonlinearFactor::shared_ptr clone() const override {
++    return std::static_pointer_cast<gtsam::NonlinearFactor>(
++        std::make_shared<This>(*this));
++  }
++
++  /// print
++  void print(const std::string& s = "", const KeyFormatter& keyFormatter =
++                                            DefaultKeyFormatter) const override;
++  /// equals
++  bool equals(const NonlinearFactor& expected,
++              double tol = 1e-9) const override;
++
++  /// Unwhitened residual vector of size measurements().size().
++  Vector evaluateError(const Vector3& velocity,
++                       OptionalMatrixType Hvelocity = nullptr) const;
++
++  /// Total negative log-likelihood error summed over all measurements.
++  double error(const Values& values) const override;
++
++  /// Linearize all measurements into a single whitened JacobianFactor.
++  GaussianFactor::shared_ptr linearize(const Values& values) const override;
++
++  /// v_r-independent range-rate term [m/s] of the first measurement.
++  double offset() const;
++  /// Coefficient of the receiver velocity of the first measurement.
++  const Point3& velocityCoefficient() const;
++
++ private:
++#if GTSAM_ENABLE_BOOST_SERIALIZATION
++  friend class boost::serialization::access;
++  template <class ARCHIVE>
++  void serialize(ARCHIVE& ar, const unsigned int /*version*/) {
++    ar& BOOST_SERIALIZATION_BASE_OBJECT_NVP(Base);
++    ar& BOOST_SERIALIZATION_NVP(measurements_);
++    ar& BOOST_SERIALIZATION_NVP(robust_);
++  }
++#endif
++};
++
++/// traits
++template <>
++struct traits<SingleDifferenceDopplerFactor>
++    : public Testable<SingleDifferenceDopplerFactor> {};
++
++/**
++ * Batched SingleDifferenceDopplerFactor with a kinematic lever-arm correction.
++ *
++ * The antenna velocity is
++ *
++ *   v_antenna = v_body + R * (omega x leverArm)
++ *
++ * where `R` is the body attitude in ECEF (or ecef_R_nav when a local nav-frame
++ * pose is supplied), computed once per epoch for all satellite pairs. The pose
++ * enters only through its rotation. With omega = 0 the factor reduces to
++ * SingleDifferenceDopplerFactor.
++ *
++ * Keys: [pose (Pose3), velocity (Vector3, ECEF m/s; nav-frame with
++ * ecef_T_nav)].
++ *
++ * @ingroup navigation
++ */
++class GTSAM_EXPORT SingleDifferenceDopplerFactorArm : public NonlinearFactor {
++ private:
++  typedef NonlinearFactor Base;
++
++  gnss::LeverArm arm_;        ///< Antenna lever arm and optional nav frame.
++  Point3 leverVel_{0, 0, 0};  ///< omega x leverArm (body frame) [m/s].
++  std::vector<SingleDifferenceDopplerMeasurement> measurements_;
++  noiseModel::mEstimator::Base::shared_ptr robust_;
++
++ public:
++  typedef std::shared_ptr<SingleDifferenceDopplerFactorArm> shared_ptr;
++  typedef SingleDifferenceDopplerFactorArm This;
++
++  /// Default constructor - only use for serialization.
++  SingleDifferenceDopplerFactorArm() = default;
++  ~SingleDifferenceDopplerFactorArm() override = default;
++
++  /// Construct a batched SingleDifferenceDopplerFactorArm (ECEF pose key).
++  SingleDifferenceDopplerFactorArm(
++      Key poseKey, Key velocityKey, const Point3& leverArm,
++      const Point3& angularVelocity,
++      std::vector<SingleDifferenceDopplerMeasurement> measurements = {},
++      const noiseModel::mEstimator::Base::shared_ptr& robust = nullptr);
++
++  /// Construct a batched SingleDifferenceDopplerFactorArm (nav pose key).
++  SingleDifferenceDopplerFactorArm(
++      Key poseKey, Key velocityKey, const Point3& leverArm,
++      const Pose3& ecef_T_nav, const Point3& angularVelocity,
++      std::vector<SingleDifferenceDopplerMeasurement> measurements = {},
++      const noiseModel::mEstimator::Base::shared_ptr& robust = nullptr);
++
++  /// Construct a single-pair SingleDifferenceDopplerFactorArm with an ECEF
++  /// body pose key (scalar convenience constructor).
++  SingleDifferenceDopplerFactorArm(
++      Key poseKey, Key velocityKey, double measuredDopplerTarget,
++      double measuredDopplerRef, double wavelengthTarget, double wavelengthRef,
++      const Point3& satellitePosTarget, const Point3& satelliteVelTarget,
++      const Point3& satellitePosRef, const Point3& satelliteVelRef,
++      const Point3& receiverPosition, const Point3& leverArm,
++      const Point3& angularVelocity, double satelliteClkDriftTarget = 0.0,
++      double satelliteClkDriftRef = 0.0,
++      const SharedNoiseModel& model = noiseModel::Unit::Create(1));
++
++  /// Construct a single-pair SingleDifferenceDopplerFactorArm with a local
++  /// nav-frame pose key and ecef_T_nav (scalar convenience constructor).
++  SingleDifferenceDopplerFactorArm(
++      Key poseKey, Key velocityKey, double measuredDopplerTarget,
++      double measuredDopplerRef, double wavelengthTarget, double wavelengthRef,
++      const Point3& satellitePosTarget, const Point3& satelliteVelTarget,
++      const Point3& satellitePosRef, const Point3& satelliteVelRef,
++      const Point3& receiverPosition, const Point3& leverArm,
++      const Pose3& ecef_T_nav, const Point3& angularVelocity,
++      double satelliteClkDriftTarget = 0.0, double satelliteClkDriftRef = 0.0,
++      const SharedNoiseModel& model = noiseModel::Unit::Create(1));
++
++  /// Add a single-difference Doppler measurement to this epoch.
++  void add(const SingleDifferenceDopplerMeasurement& measurement);
++
++  /// Total residual dimension (one scalar residual per measurement).
++  size_t dim() const override { return measurements_.size(); }
++
++  /// Stored single-difference measurements.
++  const std::vector<SingleDifferenceDopplerMeasurement>& measurements() const {
++    return measurements_;
++  }
++
++  /// Optional per-measurement robust M-estimator.
++  const noiseModel::mEstimator::Base::shared_ptr& robust() const {
++    return robust_;
++  }
++
++  gtsam::NonlinearFactor::shared_ptr clone() const override {
++    return std::static_pointer_cast<gtsam::NonlinearFactor>(
++        std::make_shared<This>(*this));
++  }
++
++  /// print
++  void print(const std::string& s = "", const KeyFormatter& keyFormatter =
++                                            DefaultKeyFormatter) const override;
++  /// equals
++  bool equals(const NonlinearFactor& expected,
++              double tol = 1e-9) const override;
++
++  /// Unwhitened residual vector of size measurements().size().
++  Vector evaluateError(const Pose3& pose, const Vector3& velocity,
++                       OptionalMatrixType Hpose = nullptr,
++                       OptionalMatrixType Hvelocity = nullptr) const;
++
++  /// Total negative log-likelihood error summed over all measurements.
++  double error(const Values& values) const override;
++
++  /// Linearize all measurements into a single whitened JacobianFactor.
++  GaussianFactor::shared_ptr linearize(const Values& values) const override;
++
++  /// v-independent range-rate term [m/s] of the first measurement.
++  double offset() const;
++  /// Coefficient of the antenna velocity of the first measurement.
++  const Point3& velocityCoefficient() const;
++  /// Antenna lever arm in the body frame [m].
++  inline const Point3& leverArm() const { return arm_.b; }
++  /// Optional ECEF-from-nav transform.
++  inline const std::optional<Pose3>& ecefTnav() const {
++    return arm_.ecef_T_nav;
++  }
++
++ private:
++#if GTSAM_ENABLE_BOOST_SERIALIZATION
++  friend class boost::serialization::access;
++  template <class ARCHIVE>
++  void serialize(ARCHIVE& ar, const unsigned int /*version*/) {
++    ar& BOOST_SERIALIZATION_BASE_OBJECT_NVP(Base);
++    ar& BOOST_SERIALIZATION_NVP(arm_);
++    ar& BOOST_SERIALIZATION_NVP(leverVel_);
++    ar& BOOST_SERIALIZATION_NVP(measurements_);
++    ar& BOOST_SERIALIZATION_NVP(robust_);
++  }
++#endif
++};
++
++/// traits
++template <>
++struct traits<SingleDifferenceDopplerFactorArm>
++    : public Testable<SingleDifferenceDopplerFactorArm> {};
++
+ }  // namespace gtsam
 --- gtsam-4.3.0.orig/gtsam/navigation/EquivariantFilter.h
 +++ gtsam-4.3.0/gtsam/navigation/EquivariantFilter.h
 @@ -35,7 +35,8 @@ namespace gtsam {
@@ -72811,7 +73507,11 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  }  // namespace gtsam
 --- gtsam-4.3.0.orig/gtsam/navigation/GnssCommon.h
 +++ gtsam-4.3.0/gtsam/navigation/GnssCommon.h
-@@ -10,8 +10,12 @@
+@@ -7,11 +7,16 @@
+ 
+ #include <gtsam/base/Matrix.h>
+ #include <gtsam/base/OptionalJacobian.h>
++#include <gtsam/base/std_optional_serialization.h>
  #include <gtsam/dllexport.h>
  #include <gtsam/geometry/Point3.h>
  #include <gtsam/geometry/Pose3.h>
@@ -72824,7 +73524,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
  namespace gtsam {
  
-@@ -143,6 +147,12 @@ struct GTSAM_EXPORT LeverArm {
+@@ -143,6 +148,12 @@ struct GTSAM_EXPORT LeverArm {
                           PoseFrame* frame = nullptr) const;
  
    /**
@@ -72837,8 +73537,20 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
     * Convert a 1x3 Jacobian (d/d antenna position) into a 1x6 Jacobian w.r.t.
     * the pose tangent space, using the cached frame from antennaPosition().
     */
-@@ -152,5 +162,67 @@ struct GTSAM_EXPORT LeverArm {
+@@ -150,7 +161,79 @@ struct GTSAM_EXPORT LeverArm {
+                                const PoseFrame& frame) const;
+ 
    bool equals(const LeverArm& other, double tol) const;
++
++ private:
++#if GTSAM_ENABLE_BOOST_SERIALIZATION
++  friend class boost::serialization::access;
++  template <class ARCHIVE>
++  void serialize(ARCHIVE& ar, const unsigned int /*version*/) {
++    ar& BOOST_SERIALIZATION_NVP(b);
++    ar& BOOST_SERIALIZATION_NVP(ecef_T_nav);
++  }
++#endif
  };
  
 +/**
@@ -74603,6 +75315,330 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    }
   },
   "nbformat": 4,
+--- /dev/null
++++ gtsam-4.3.0/gtsam/navigation/doc/SingleDifferenceDopplerFactor.ipynb
+@@ -0,0 +1,321 @@
++{
++ "cells": [
++  {
++   "cell_type": "markdown",
++   "id": "9bc26b96",
++   "metadata": {},
++   "source": [
++    "# Single-Difference GNSS Doppler Factors\n",
++    "\n",
++    "`SingleDifferenceDopplerFactor` and `SingleDifferenceDopplerFactorArm` incorporate between-satellite single-difference GNSS Doppler (range-rate) measurements into a GTSAM factor graph. By differencing two satellites at the same epoch, the receiver clock drift cancels out—allowing velocity estimation without receiver clock-bias nodes and fitting naturally into clock-free RTK graphs built with `DoubleDifference*` factors."
++   ]
++  },
++  {
++   "cell_type": "markdown",
++   "id": "13112cdf",
++   "metadata": {
++    "tags": [
++     "remove-cell"
++    ]
++   },
++   "source": [
++    "GTSAM Copyright 2010-2026, Georgia Tech Research Corporation,\n",
++    "Atlanta, Georgia 30332-0415\n",
++    "All Rights Reserved\n",
++    "\n",
++    "Authors: Frank Dellaert, et al. (see THANKS for the full author list)\n",
++    "\n",
++    "See LICENSE for the license information"
++   ]
++  },
++  {
++   "cell_type": "markdown",
++   "id": "1a30bf35",
++   "metadata": {},
++   "source": [
++    "<a href=\"https://colab.research.google.com/github/borglab/gtsam/blob/develop/gtsam/navigation/doc/SingleDifferenceDopplerFactor.ipynb\" target=\"_parent\"><img src=\"https://colab.research.google.com/assets/colab-badge.svg\" alt=\"Open In Colab\"/></a>"
++   ]
++  },
++  {
++   "cell_type": "code",
++   "execution_count": 1,
++   "id": "d2b5e398",
++   "metadata": {
++    "tags": [
++     "remove-cell"
++    ]
++   },
++   "outputs": [],
++   "source": [
++    "try:\n",
++    "    import google.colab\n",
++    "    %pip install --quiet gtsam-develop\n",
++    "except ImportError:\n",
++    "    pass"
++   ]
++  },
++  {
++   "cell_type": "code",
++   "execution_count": 2,
++   "id": "33139ef4",
++   "metadata": {},
++   "outputs": [],
++   "source": [
++    "import gtsam\n",
++    "import numpy as np\n",
++    "\n",
++    "LAMBDA_L1 = 0.190293672798365  # GPS L1 wavelength [m/cycle].\n",
++    "LAMBDA_L2 = 0.244210213424568  # GPS L2 wavelength [m/cycle].\n",
++    "\n",
++    "sat_pos_target = np.array([15524471.18, -6304441.44, 20851474.88])\n",
++    "sat_vel_target = np.array([-1200.0, 2400.0, 800.0])\n",
++    "sat_clk_drift_target = 1.2e-9  # [s/s]\n",
++    "\n",
++    "sat_pos_ref = np.array([-5824269.46, -22935011.27, -12195522.22])\n",
++    "sat_vel_ref = np.array([-1300.0, 2500.0, 900.0])\n",
++    "sat_clk_drift_ref = 0.8e-9  # [s/s]\n",
++    "\n",
++    "receiver_position = np.array([-3961908.12, 3348995.59, 3698211.13])\n",
++    "receiver_velocity = np.array([0.3, -0.1, 0.05])  # True receiver ECEF velocity [m/s].\n",
++    "receiver_clock_drift = 4.5e-9  # Common receiver clock drift [s/s] (~1.35 m/s bias); cancels in SD.\n",
++    "noise_model = gtsam.noiseModel.Isotropic.Sigma(1, 0.05)\n",
++    "\n",
++    "# Synthesize consistent Doppler measurements [Hz] (including receiver_clock_drift).\n",
++    "dt = 1.0\n",
++    "b0, b1 = 0.0, receiver_clock_drift * dt\n",
++    "rr_target = gtsam.DopplerFactor(\n",
++    "    0, 1, 2, 0.0, LAMBDA_L1, sat_pos_target, sat_vel_target,\n",
++    "    receiver_position, dt, sat_clk_drift_target, noise_model\n",
++    ").evaluateError(receiver_velocity, b0, b1)[0]\n",
++    "rr_ref = gtsam.DopplerFactor(\n",
++    "    0, 1, 2, 0.0, LAMBDA_L1, sat_pos_ref, sat_vel_ref,\n",
++    "    receiver_position, dt, sat_clk_drift_ref, noise_model\n",
++    ").evaluateError(receiver_velocity, b0, b1)[0]\n",
++    "\n",
++    "doppler_target = -rr_target / LAMBDA_L1       # [Hz] on L1\n",
++    "doppler_ref_l1 = -rr_ref / LAMBDA_L1          # [Hz] on L1\n",
++    "doppler_ref_l2 = -rr_ref / LAMBDA_L2          # [Hz] on L2"
++   ]
++  },
++  {
++   "cell_type": "markdown",
++   "id": "e0374fa2",
++   "metadata": {},
++   "source": [
++    "## `SingleDifferenceDopplerFactor`\n",
++    "\n",
++    "The factor uses one velocity key and returns one residual in **meters per second** per satellite pair. With $N$ satellites and a common reference, a single factor returns $N-1$ residuals.\n",
++    "\n",
++    "For a single satellite $i$, the undifferenced range-rate residual $r_i$ [m/s] is **predicted range rate minus measured range rate**:\n",
++    "\n",
++    "$$r_i = \\underbrace{e_i^T(v_{s,i}-v_r) + c(\\dot b_r - \\dot b_{s,i}) + \\text{Sagnac}_i}_{\\text{predicted range rate }\\dot{\\rho}_i\\text{ [m/s]}} - \\underbrace{(-\\lambda_i D_i)}_{\\text{measured range rate [m/s]}}$$\n",
++    "\n",
++    "where:\n",
++    "- $e_i$: unit line-of-sight vector from receiver to satellite $i$\n",
++    "- $v_{s,i}, v_r$: satellite and receiver ECEF velocities [m/s]\n",
++    "- $\\dot b_r, \\dot b_{s,i}$: receiver and satellite clock drifts (time derivatives of clock bias $b$) [s/s], scaled by the speed of light $c$ [m/s]\n",
++    "- $\\lambda_i, D_i$: carrier wavelength [m/cycle] and measured Doppler shift [Hz]\n",
++    "\n",
++    "Taking the difference between target satellite $i$ and reference satellite $\\text{ref}$ at the same epoch cancels the common receiver clock drift $c\\dot b_r$:\n",
++    "\n",
++    "$$\\text{residual}(v_r) = r_i - r_{\\text{ref}} = (\\dot{\\rho}_i - \\dot{\\rho}_{\\text{ref}}) - \\big((-\\lambda_i D_i) - (-\\lambda_{\\text{ref}} D_{\\text{ref}})\\big)$$\n",
++    "\n",
++    "where the predicted range-rate difference is:\n",
++    "\n",
++    "$$\\dot{\\rho}_i - \\dot{\\rho}_{\\text{ref}} = \\big(e_i^T(v_{s,i}-v_r) - e_{\\text{ref}}^T(v_{s,\\text{ref}}-v_r)\\big) - c(\\dot b_{s,i} - \\dot b_{s,\\text{ref}}) + (\\text{Sagnac}_i - \\text{Sagnac}_{\\text{ref}}).$$\n",
++    "\n",
++    "Because $v_r$ enters linearly, each pair precomputes two quantities so that $\\text{residual}(v_r) = \\text{offset} + g^T v_r$:\n",
++    "- `offset()` **[m/s]**: the velocity-independent part (satellite motion, Sagnac offset, satellite clock-drift difference, minus the measured range-rate difference).\n",
++    "- `velocityCoefficient()` **$g$ [dimensionless]**: the sensitivity vector multiplying $v_r$ (the LOS difference $-(e_i - e_{\\text{ref}})$ plus the Sagnac velocity term).\n",
++    "\n",
++    "The accessors above describe the first pair. To reuse satellite geometry, pass two `DopplerMeasurement` objects to `SingleDifferenceDopplerMeasurement(target, reference)`. Each pair combines the two standard deviations in quadrature."
++   ]
++  },
++  {
++   "cell_type": "code",
++   "execution_count": 3,
++   "id": "a744c32e",
++   "metadata": {},
++   "outputs": [
++    {
++     "name": "stdout",
++     "output_type": "stream",
++     "text": [
++      "Constant offset (velocity-independent term) [m/s]: 0.235451\n",
++      "Velocity coefficient g [dimensionless]: [-0.76407208 -0.50560958 -1.13580754]\n",
++      "Range-rate difference residual at true v_r [m/s]: 0.000000\n",
++      "Batched residuals (L1-L1, L1-L2) at true v_r [m/s]: [2.34701147e-13 2.34701147e-13]\n"
++     ]
++    }
++   ],
++   "source": [
++    "sd_factor = gtsam.SingleDifferenceDopplerFactor(\n",
++    "    0,\n",
++    "    doppler_target, doppler_ref_l1,\n",
++    "    LAMBDA_L1, LAMBDA_L1,\n",
++    "    sat_pos_target, sat_vel_target,\n",
++    "    sat_pos_ref, sat_vel_ref,\n",
++    "    receiver_position,\n",
++    "    sat_clk_drift_target, sat_clk_drift_ref,\n",
++    "    noise_model,\n",
++    ")\n",
++    "\n",
++    "residual = sd_factor.evaluateError(receiver_velocity)[0]\n",
++    "print(f\"Constant offset (velocity-independent term) [m/s]: {sd_factor.offset():.6f}\")\n",
++    "print(f\"Velocity coefficient g [dimensionless]: {sd_factor.velocityCoefficient()}\")\n",
++    "print(f\"Range-rate difference residual at true v_r [m/s]: {residual:.6f}\")\n",
++    "\n",
++    "# Batched per-epoch example (combining L1-L1 and mixed L1-L2 pairs with Huber loss)\n",
++    "measurements = [\n",
++    "    gtsam.SingleDifferenceDopplerMeasurement(\n",
++    "        doppler_target, doppler_ref_l1, LAMBDA_L1, LAMBDA_L1,\n",
++    "        sat_pos_target, sat_vel_target, sat_pos_ref, sat_vel_ref,\n",
++    "        receiver_position, sat_clk_drift_target, sat_clk_drift_ref, sigma=0.05,\n",
++    "    ),\n",
++    "    gtsam.SingleDifferenceDopplerMeasurement(\n",
++    "        doppler_target, doppler_ref_l2, LAMBDA_L1, LAMBDA_L2,\n",
++    "        sat_pos_target, sat_vel_target, sat_pos_ref, sat_vel_ref,\n",
++    "        receiver_position, sat_clk_drift_target, sat_clk_drift_ref, sigma=0.05,\n",
++    "    ),\n",
++    "]\n",
++    "huber = gtsam.noiseModel.mEstimator.Huber.Create(1.345)\n",
++    "sd_batched = gtsam.SingleDifferenceDopplerFactor(0, measurements, huber)\n",
++    "print(f\"Batched residuals (L1-L1, L1-L2) at true v_r [m/s]: {sd_batched.evaluateError(receiver_velocity)}\")"
++   ]
++  },
++  {
++   "cell_type": "markdown",
++   "id": "281da63b",
++   "metadata": {},
++   "source": [
++    "## `SingleDifferenceDopplerFactorArm`\n",
++    "\n",
++    "When the GNSS antenna is offset from the IMU/body frame by `lever_arm` and the platform rotates with body angular rate `angular_velocity`, the antenna velocity is $v_{\\text{antenna}} = v_{\\text{body}} + R_{\\text{body}}(\\omega \\times \\text{lever\\_arm})$. `SingleDifferenceDopplerFactorArm` takes `[pose, velocity]` and reduces to `SingleDifferenceDopplerFactor` when `angular_velocity` is zero."
++   ]
++  },
++  {
++   "cell_type": "code",
++   "execution_count": 4,
++   "id": "239e203e",
++   "metadata": {},
++   "outputs": [
++    {
++     "name": "stdout",
++     "output_type": "stream",
++     "text": [
++      "Rotating-antenna range-rate residual [m/s]: -0.004550\n",
++      "With zero angular velocity, SingleDifferenceDopplerFactorArm matches SingleDifferenceDopplerFactor.\n"
++     ]
++    }
++   ],
++   "source": [
++    "pose = gtsam.Pose3(gtsam.Rot3.RzRyRx(0.3, -0.2, 0.5), receiver_position)\n",
++    "lever_arm = np.array([0.5, -0.3, 1.0])       # Antenna offset in body frame [m].\n",
++    "angular_velocity = np.array([0.02, -0.05, 0.1])  # Body rate [rad/s].\n",
++    "\n",
++    "arm_factor = gtsam.SingleDifferenceDopplerFactorArm(\n",
++    "    0, 1,\n",
++    "    doppler_target, doppler_ref_l1,\n",
++    "    LAMBDA_L1, LAMBDA_L1,\n",
++    "    sat_pos_target, sat_vel_target,\n",
++    "    sat_pos_ref, sat_vel_ref,\n",
++    "    receiver_position, lever_arm, angular_velocity,\n",
++    "    sat_clk_drift_target, sat_clk_drift_ref,\n",
++    "    noise_model,\n",
++    ")\n",
++    "arm_residual = arm_factor.evaluateError(pose, receiver_velocity)[0]\n",
++    "print(f\"Rotating-antenna range-rate residual [m/s]: {arm_residual:.6f}\")\n",
++    "\n",
++    "zero_rate_arm = gtsam.SingleDifferenceDopplerFactorArm(\n",
++    "    0, 1,\n",
++    "    doppler_target, doppler_ref_l1,\n",
++    "    LAMBDA_L1, LAMBDA_L1,\n",
++    "    sat_pos_target, sat_vel_target,\n",
++    "    sat_pos_ref, sat_vel_ref,\n",
++    "    receiver_position, lever_arm, np.zeros(3),\n",
++    "    sat_clk_drift_target, sat_clk_drift_ref,\n",
++    "    noise_model,\n",
++    ")\n",
++    "zero_rate_residual = zero_rate_arm.evaluateError(pose, receiver_velocity)[0]\n",
++    "np.testing.assert_allclose(zero_rate_residual, residual, atol=1e-9)\n",
++    "print(\"With zero angular velocity, SingleDifferenceDopplerFactorArm matches SingleDifferenceDopplerFactor.\")"
++   ]
++  },
++  {
++   "cell_type": "markdown",
++   "id": "5dbf1ddf",
++   "metadata": {},
++   "source": [
++    "## Local navigation-frame states\n",
++    "\n",
++    "Pass `ecef_T_nav` to keep the satellite geometry in ECEF while estimating the vehicle pose and velocity in a local navigation frame (such as ENU or NED). The lever arm and angular velocity remain in the body frame."
++   ]
++  },
++  {
++   "cell_type": "code",
++   "execution_count": 5,
++   "id": "e63734f0",
++   "metadata": {},
++   "outputs": [
++    {
++     "name": "stdout",
++     "output_type": "stream",
++     "text": [
++      "Navigation-frame range-rate residual [m/s]: 0.304305\n"
++     ]
++    }
++   ],
++   "source": [
++    "ecef_T_nav = gtsam.Pose3(gtsam.Rot3.RzRyRx(0.1, 0.4, -0.7), receiver_position)\n",
++    "nav_pose = gtsam.Pose3(gtsam.Rot3.RzRyRx(0.3, -0.2, 0.5), np.zeros(3))\n",
++    "nav_velocity = np.array([0.3, -0.1, 0.05])\n",
++    "\n",
++    "nav_factor = gtsam.SingleDifferenceDopplerFactorArm(\n",
++    "    0, 1,\n",
++    "    doppler_target, doppler_ref_l1,\n",
++    "    LAMBDA_L1, LAMBDA_L1,\n",
++    "    sat_pos_target, sat_vel_target,\n",
++    "    sat_pos_ref, sat_vel_ref,\n",
++    "    receiver_position, lever_arm, ecef_T_nav, angular_velocity,\n",
++    "    sat_clk_drift_target, sat_clk_drift_ref,\n",
++    "    noise_model,\n",
++    ")\n",
++    "nav_residual = nav_factor.evaluateError(nav_pose, nav_velocity)[0]\n",
++    "print(f\"Navigation-frame range-rate residual [m/s]: {nav_residual:.6f}\")"
++   ]
++  },
++  {
++   "cell_type": "markdown",
++   "id": "01fb421d",
++   "metadata": {},
++   "source": [
++    "## Source\n",
++    "- [DopplerFactor.h](https://github.com/borglab/gtsam/blob/develop/gtsam/navigation/DopplerFactor.h)\n",
++    "- [DopplerFactor.cpp](https://github.com/borglab/gtsam/blob/develop/gtsam/navigation/DopplerFactor.cpp)\n",
++    "- [DopplerFactor.ipynb](DopplerFactor.ipynb) - undifferenced Doppler factors with receiver clock bias\n",
++    "- [SingleDifferenceDopplerExample.ipynb](../../../python/gtsam/examples/navigation/SingleDifferenceDopplerExample.ipynb) - clock-free velocity estimation on real 1 Hz GNSS data"
++   ]
++  }
++ ],
++ "metadata": {
++  "kernelspec": {
++   "display_name": "Python 3",
++   "language": "python",
++   "name": "python3"
++  },
++  "language_info": {
++   "codemirror_mode": {
++    "name": "ipython",
++    "version": 3
++   },
++   "file_extension": ".py",
++   "mimetype": "text/x-python",
++   "name": "python",
++   "nbconvert_exporter": "python",
++   "pygments_lexer": "ipython3",
++   "version": "3.12.16"
++  }
++ },
++ "nbformat": 4,
++ "nbformat_minor": 5
++}
 --- gtsam-4.3.0.orig/gtsam/navigation/navigation.i
 +++ gtsam-4.3.0/gtsam/navigation/navigation.i
 @@ -848,18 +848,36 @@ virtual class GPSFactor2ArmCalib : gtsam
@@ -74771,7 +75807,112 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    double measuredRangeRate() const;
    const gtsam::Point3& lineOfSight() const;
    double dt() const;
-@@ -1354,226 +1428,44 @@ class ScenarioRunner {
+@@ -1231,6 +1305,104 @@ virtual class DopplerFactorArm : gtsam::
+   void serialize() const;
+ };
+ 
++class SingleDifferenceDopplerMeasurement {
++  SingleDifferenceDopplerMeasurement();
++  SingleDifferenceDopplerMeasurement(const gtsam::DopplerMeasurement& target,
++                                     const gtsam::DopplerMeasurement& reference);
++  SingleDifferenceDopplerMeasurement(
++      double measuredDopplerTarget, double measuredDopplerRef,
++      double wavelengthTarget, double wavelengthRef,
++      const gtsam::Point3& satellitePosTarget,
++      const gtsam::Point3& satelliteVelTarget,
++      const gtsam::Point3& satellitePosRef,
++      const gtsam::Point3& satelliteVelRef,
++      const gtsam::Point3& receiverPosition,
++      double satelliteClkDriftTarget = 0.0,
++      double satelliteClkDriftRef = 0.0, double sigma = 1.0);
++  void print(string s = "") const;
++  bool equals(const gtsam::SingleDifferenceDopplerMeasurement& other,
++              double tol = 1e-9) const;
++  void serialize() const;
++};
++
++virtual class SingleDifferenceDopplerFactor : gtsam::NonlinearFactor {
++  SingleDifferenceDopplerFactor(
++      gtsam::Key velocityKey,
++      std::vector<gtsam::SingleDifferenceDopplerMeasurement> measurements =
++          std::vector<gtsam::SingleDifferenceDopplerMeasurement>(),
++      const gtsam::noiseModel::mEstimator::Base* robust = nullptr);
++  SingleDifferenceDopplerFactor(
++      gtsam::Key velocityKey, double measuredDopplerTarget,
++      double measuredDopplerRef, double wavelengthTarget,
++      double wavelengthRef,
++      const gtsam::Point3& satellitePosTarget,
++      const gtsam::Point3& satelliteVelTarget,
++      const gtsam::Point3& satellitePosRef,
++      const gtsam::Point3& satelliteVelRef,
++      const gtsam::Point3& receiverPosition,
++      double satelliteClkDriftTarget, double satelliteClkDriftRef,
++      const gtsam::noiseModel::Base* model);
++
++  void add(const gtsam::SingleDifferenceDopplerMeasurement& measurement);
++
++  gtsam::Vector evaluateError(
++      const gtsam::Vector3& velocity,
++      gtsam::OptionalMatrixType Hvelocity = nullptr) const;
++  double offset() const;
++  const gtsam::Point3& velocityCoefficient() const;
++  void serialize() const;
++};
++
++virtual class SingleDifferenceDopplerFactorArm : gtsam::NonlinearFactor {
++  SingleDifferenceDopplerFactorArm(
++      gtsam::Key poseKey, gtsam::Key velocityKey,
++      const gtsam::Point3& leverArm, const gtsam::Point3& angularVelocity,
++      std::vector<gtsam::SingleDifferenceDopplerMeasurement> measurements =
++          std::vector<gtsam::SingleDifferenceDopplerMeasurement>(),
++      const gtsam::noiseModel::mEstimator::Base* robust = nullptr);
++  SingleDifferenceDopplerFactorArm(
++      gtsam::Key poseKey, gtsam::Key velocityKey,
++      const gtsam::Point3& leverArm, const gtsam::Pose3& ecef_T_nav,
++      const gtsam::Point3& angularVelocity,
++      std::vector<gtsam::SingleDifferenceDopplerMeasurement> measurements =
++          std::vector<gtsam::SingleDifferenceDopplerMeasurement>(),
++      const gtsam::noiseModel::mEstimator::Base* robust = nullptr);
++  SingleDifferenceDopplerFactorArm(
++      gtsam::Key poseKey, gtsam::Key velocityKey, double measuredDopplerTarget,
++      double measuredDopplerRef, double wavelengthTarget,
++      double wavelengthRef,
++      const gtsam::Point3& satellitePosTarget,
++      const gtsam::Point3& satelliteVelTarget,
++      const gtsam::Point3& satellitePosRef,
++      const gtsam::Point3& satelliteVelRef,
++      const gtsam::Point3& receiverPosition, const gtsam::Point3& leverArm,
++      const gtsam::Point3& angularVelocity, double satelliteClkDriftTarget,
++      double satelliteClkDriftRef, const gtsam::noiseModel::Base* model);
++  SingleDifferenceDopplerFactorArm(
++      gtsam::Key poseKey, gtsam::Key velocityKey, double measuredDopplerTarget,
++      double measuredDopplerRef, double wavelengthTarget,
++      double wavelengthRef,
++      const gtsam::Point3& satellitePosTarget,
++      const gtsam::Point3& satelliteVelTarget,
++      const gtsam::Point3& satellitePosRef,
++      const gtsam::Point3& satelliteVelRef,
++      const gtsam::Point3& receiverPosition, const gtsam::Point3& leverArm,
++      const gtsam::Pose3& ecef_T_nav, const gtsam::Point3& angularVelocity,
++      double satelliteClkDriftTarget, double satelliteClkDriftRef,
++      const gtsam::noiseModel::Base* model);
++
++  void add(const gtsam::SingleDifferenceDopplerMeasurement& measurement);
++
++  gtsam::Vector evaluateError(
++      const gtsam::Pose3& pose, const gtsam::Vector3& velocity,
++      gtsam::OptionalMatrixType Hpose = nullptr,
++      gtsam::OptionalMatrixType Hvelocity = nullptr) const;
++  double offset() const;
++  const gtsam::Point3& velocityCoefficient() const;
++  const gtsam::Point3& leverArm() const;
++  void serialize() const;
++};
++
+ #include <gtsam/navigation/BarometricFactor.h>
+ virtual class BarometricFactor : gtsam::NoiseModelFactor {
+   BarometricFactor();
+@@ -1354,226 +1526,44 @@ class ScenarioRunner {
    gtsam::Matrix6 estimateNoiseCovariance(size_t N = 1000) const;
  };
  
@@ -75037,6 +76178,16 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  void serialize() const;
  };
  }
+--- gtsam-4.3.0.orig/gtsam/navigation/navigation.md
++++ gtsam-4.3.0/gtsam/navigation/navigation.md
+@@ -47,6 +47,7 @@ The `navigation` module in GTSAM provide
+ - **[BarometricFactor](doc/BarometricFactor.ipynb)**: Incorporates barometric altitude measurements.
+ - **[PseudorangeFactor](doc/PseudorangeFactor.ipynb)**: Precise GNSS positioning.
+ - **[DopplerFactor](doc/DopplerFactor.ipynb)**: GNSS range-rate measurements for velocity and clock-drift estimation.
++- **[SingleDifferenceDopplerFactor](doc/SingleDifferenceDopplerFactor.ipynb)**: Clock-free between-satellite single-difference GNSS Doppler factors.
+ 
+ ### Magnetic Field Integration
+ 
 --- /dev/null
 +++ gtsam-4.3.0/gtsam/navigation/navigation_geometric.i
 @@ -0,0 +1,255 @@
@@ -75297,7 +76448,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}  // namespace gtsam
 --- gtsam-4.3.0.orig/gtsam/navigation/tests/gnssTestHelpers.h
 +++ gtsam-4.3.0/gtsam/navigation/tests/gnssTestHelpers.h
-@@ -17,6 +17,16 @@
+@@ -17,12 +17,25 @@
  namespace gtsam {
  namespace gnss_test {
  
@@ -75314,6 +76465,15 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  /// GPS L1 wavelength (~0.1903 m).
  inline constexpr double kLambdaL1 = 0.190293672798365;
  
+ /// Speed of light in vacuum (m/s) -- matches gtsam::gnss::C_LIGHT.
+ inline constexpr double kCLight = 299792458.0;
+ 
++/// GPS L5 wavelength (~0.2548 m), for cross-frequency SD tests.
++inline constexpr double kLambdaL5 = kCLight / 1176450000.0;
++
+ /// Build an ECEF-from-ENU transform from a geodetic origin (WGS84).
+ inline Pose3 makeEcefTnav(double lat_deg, double lon_deg, double h) {
+   constexpr double deg2rad = M_PI / 180.0;
 --- gtsam-4.3.0.orig/gtsam/navigation/tests/testAttitudeFactor.cpp
 +++ gtsam-4.3.0/gtsam/navigation/tests/testAttitudeFactor.cpp
 @@ -95,6 +95,25 @@ ExtendedPose3d makeExtendedPose3d(const
@@ -75485,10 +76645,11 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  }
  
  // *************************************************************************
-@@ -319,6 +366,246 @@ TEST(TestDopplerFactor, SagnacRateSignMa
+@@ -319,7 +366,674 @@ TEST(TestDopplerFactor, SagnacRateSignMa
  }  // namespace sagnac_rate
  /* ************************************************************************* */
  
+-// *************************************************************************
 +/* ************************************************************************* */
 +namespace batched_doppler {
 +
@@ -75729,9 +76890,437 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}  // namespace batched_doppler
 +/* ************************************************************************* */
 +
- // *************************************************************************
++/* ************************************************************************* */
++namespace single_difference_doppler {
++
++const double kDopplerTarget = -1500.0;
++const double kDopplerRef = -1400.0;
++const double kSatClkDriftTarget = 1.2e-9;
++const double kSatClkDriftRef = 0.8e-9;
++
++struct Geometry {
++  double offset;
++  Point3 velCoeff;
++};
++
++struct SingleDiffTestFixture {
++  const Point3 kSatPosTarget = dd::kSatTargetRov;
++  const Point3 kSatPosRef = dd::kSatRefRov;
++  const Point3 kSatVelTarget{-1200.0, 2400.0, 800.0};
++  const Point3 kSatVelRef{-1300.0, 2500.0, 900.0};
++  const Point3 kReceiverPos = dd::kTruePos;
++  const Point3 kVelocity{0.3, -0.1, 0.05};
++  const Point3 kAngularVelocity{0.01, -0.02, 0.05};
++  const Point3 kLeverArm{0.5, 0.1, -0.3};
++  const SharedNoiseModel kModel = noiseModel::Isotropic::Sigma(1, 0.05);
++
++  Geometry expectedGeometry() const {
++    Point3 eTarget, eRef;
++    gnss::geodist(kSatPosTarget, kReceiverPos, eTarget);
++    gnss::geodist(kSatPosRef, kReceiverPos, eRef);
++
++    const double k = gnss::OMGE / gnss::C_LIGHT;
++    const double sagnacTarget =
++        k * (kSatVelTarget.x() * kReceiverPos.y() -
++             kSatVelTarget.y() * kReceiverPos.x());
++    const double sagnacRef =
++        k * (kSatVelRef.x() * kReceiverPos.y() -
++             kSatVelRef.y() * kReceiverPos.x());
++    const Point3 velSagnacTarget(-k * kSatPosTarget.y(), k * kSatPosTarget.x(),
++                                 0);
++    const Point3 velSagnacRef(-k * kSatPosRef.y(), k * kSatPosRef.x(), 0);
++
++    const double measDiff =
++        -kLambdaL1 * kDopplerTarget + kLambdaL1 * kDopplerRef;
++    Geometry g;
++    g.offset = eTarget.dot(kSatVelTarget) - eRef.dot(kSatVelRef) +
++               sagnacTarget - sagnacRef -
++               gnss::C_LIGHT * (kSatClkDriftTarget - kSatClkDriftRef) -
++               measDiff;
++    g.velCoeff = (velSagnacTarget - velSagnacRef) - (eTarget - eRef);
++    return g;
++  }
++};
++
++struct SyntheticSdPair {
++  double dopplerTarget;
++  double dopplerRef;
++  double wavelengthTarget;
++  double wavelengthRef;
++  Point3 satPosTarget;
++  Point3 satVelTarget;
++  Point3 satPosRef;
++  Point3 satVelRef;
++  double satClkDriftTarget;
++  double satClkDriftRef;
++  double sigma;
++};
++
++std::vector<SyntheticSdPair> sampleSingleDiffPairs(
++    const Point3& rcvPos, const Vector3& trueVelEcef,
++    double outlierRangeRate = 0.0) {
++  const auto raw =
++      batched_doppler::sampleDopplerData(rcvPos, trueVelEcef, 3.0e-9, 0.0);
++  std::vector<SyntheticSdPair> pairs;
++  const auto& ref = raw.front();
++  for (size_t i = 1; i < raw.size(); ++i) {
++    const auto& t = raw[i];
++    const double extra = (i == 1) ? outlierRangeRate : 0.0;
++    const double wavelengthT = (i % 2 == 0) ? kLambdaL5 : kLambdaL1;
++    const double dopplerT =
++        (t.measDoppler * kLambdaL1 - extra) / wavelengthT;
++    pairs.push_back({dopplerT, ref.measDoppler, wavelengthT, kLambdaL1,
++                     t.satPos, t.satVel, ref.satPos, ref.satVel, t.satClkDrift,
++                     ref.satClkDrift, std::hypot(t.sigma, ref.sigma)});
++  }
++  return pairs;
++}
++
++// Verifies the scalar SingleDifferenceDopplerFactor model and Jacobian.
++TEST(SingleDifferenceDopplerFactor, Model) {
++  const SingleDiffTestFixture f;
++  const auto factor = SingleDifferenceDopplerFactor(
++      Key(0), kDopplerTarget, kDopplerRef, kLambdaL1, kLambdaL1,
++      f.kSatPosTarget, f.kSatVelTarget, f.kSatPosRef, f.kSatVelRef,
++      f.kReceiverPos, kSatClkDriftTarget, kSatClkDriftRef, f.kModel);
++
++  const Geometry g = f.expectedGeometry();
++  const double expected = g.offset + g.velCoeff.dot(f.kVelocity);
++  Matrix Hvel;
++  const Vector err = factor.evaluateError(f.kVelocity, &Hvel);
++  EXPECT_DOUBLES_EQUAL(expected, err(0), 1e-6);
++
++  const Matrix Hnum = numericalDerivative11<Vector, Vector3>(
++      [&](const Vector3& v) { return factor.evaluateError(v); }, f.kVelocity,
++      1e-5);
++  EXPECT(assert_equal(Hnum, Hvel, 1e-5));
++
++  EXPECT_DOUBLES_EQUAL(g.offset, factor.offset(), 1e-9);
++  EXPECT(assert_equal(Vector(g.velCoeff), Vector(factor.velocityCoefficient()),
++                      1e-9));
++}
++
++// Verifies SingleDifferenceDopplerFactor equals target minus reference
++// DopplerFactor across different wavelengths (L1 vs L5).
++TEST(SingleDifferenceDopplerFactor, CrossCheckWithUndifferencedDoppler) {
++  const SingleDiffTestFixture f;
++  const double measDopplerTarget = -1500.0;
++  const double measDopplerRef = -1400.0;
++  const double satClkDriftTarget = 1.2e-9;
++  const double satClkDriftRef = 0.8e-9;
++  const double dt = 1.0;
++  const double biasPrev = 1.0e-6;
++  const double biasCurr = biasPrev + 4.5e-9 * dt;
++  const Vector3 velocity(0.3, -0.1, 0.05);
++
++  const auto targetFactor = DopplerFactor(
++      Key(0), Key(1), Key(2), measDopplerTarget, kLambdaL1, f.kSatPosTarget,
++      f.kSatVelTarget, f.kReceiverPos, dt, satClkDriftTarget);
++  const auto refFactor = DopplerFactor(
++      Key(0), Key(1), Key(2), measDopplerRef, kLambdaL5, f.kSatPosRef,
++      f.kSatVelRef, f.kReceiverPos, dt, satClkDriftRef);
++
++  const Vector targetError =
++      targetFactor.evaluateError(velocity, biasPrev, biasCurr);
++  const Vector refError =
++      refFactor.evaluateError(velocity, biasPrev, biasCurr);
++  const double expectedSD = targetError(0) - refError(0);
++
++  const SharedNoiseModel model = noiseModel::Isotropic::Sigma(1, 0.05);
++  const SingleDifferenceDopplerFactor sdFactor(
++      Key(0), measDopplerTarget, measDopplerRef, kLambdaL1, kLambdaL5,
++      f.kSatPosTarget, f.kSatVelTarget, f.kSatPosRef, f.kSatVelRef,
++      f.kReceiverPos, satClkDriftTarget, satClkDriftRef, model);
++
++  const Vector sdError = sdFactor.evaluateError(velocity);
++  EXPECT_DOUBLES_EQUAL(expectedSD, sdError(0), 1e-9);
++}
++
++// Reusing the reference preserves the geometry and combines independent noise.
++TEST(SingleDifferenceDopplerMeasurement, SharedReference) {
++  const SingleDiffTestFixture f;
++  const DopplerMeasurement reference(kDopplerRef, kLambdaL1, f.kSatPosRef,
++                                     f.kSatVelRef, f.kReceiverPos,
++                                     kSatClkDriftRef, 0.04);
++  for (double wavelength : {kLambdaL1, kLambdaL5}) {
++    const DopplerMeasurement target(kDopplerTarget, wavelength, f.kSatPosTarget,
++                                    f.kSatVelTarget, f.kReceiverPos,
++                                    kSatClkDriftTarget, 0.03);
++    const SingleDifferenceDopplerMeasurement pair(target, reference);
++    const SingleDifferenceDopplerMeasurement expected(
++        kDopplerTarget, kDopplerRef, wavelength, kLambdaL1, f.kSatPosTarget,
++        f.kSatVelTarget, f.kSatPosRef, f.kSatVelRef, f.kReceiverPos,
++        kSatClkDriftTarget, kSatClkDriftRef, 0.05);
++    EXPECT(assert_equal(expected, pair, 1e-12));
++  }
++}
++
++// Verifies SingleDifferenceDopplerFactorArm reduces to plain with zero omega.
++TEST(SingleDifferenceDopplerFactorArm, ReducesWithoutRotation) {
++  const SingleDiffTestFixture f;
++  const auto arm = SingleDifferenceDopplerFactorArm(
++      Key(1), Key(2), kDopplerTarget, kDopplerRef, kLambdaL1, kLambdaL1,
++      f.kSatPosTarget, f.kSatVelTarget, f.kSatPosRef, f.kSatVelRef,
++      f.kReceiverPos, f.kLeverArm, Point3(0, 0, 0), 0.0, 0.0, f.kModel);
++
++  const auto plain = SingleDifferenceDopplerFactor(
++      Key(2), kDopplerTarget, kDopplerRef, kLambdaL1, kLambdaL1,
++      f.kSatPosTarget, f.kSatVelTarget, f.kSatPosRef, f.kSatVelRef,
++      f.kReceiverPos, 0.0, 0.0, f.kModel);
++
++  const Pose3 pose;
++  EXPECT_DOUBLES_EQUAL(plain.evaluateError(f.kVelocity)(0),
++                       arm.evaluateError(pose, f.kVelocity)(0), 1e-9);
++}
++
++// Verifies SingleDifferenceDopplerFactorArm model and Jacobians in ECEF frame.
++TEST(SingleDifferenceDopplerFactorArm, ModelAndJacobiansEcef) {
++  const SingleDiffTestFixture f;
++  const Pose3 pose(Rot3::Ypr(0.1, -0.2, 0.3), Point3(1, 2, 3));
++  const auto factor = SingleDifferenceDopplerFactorArm(
++      Key(1), Key(2), kDopplerTarget, kDopplerRef, kLambdaL1, kLambdaL1,
++      f.kSatPosTarget, f.kSatVelTarget, f.kSatPosRef, f.kSatVelRef,
++      f.kReceiverPos, f.kLeverArm, f.kAngularVelocity, kSatClkDriftTarget,
++      kSatClkDriftRef, f.kModel);
++
++  const Geometry g = f.expectedGeometry();
++  const Point3 leverVel = f.kAngularVelocity.cross(f.kLeverArm);
++  const Point3 leverVelEcef = pose.rotation().rotate(leverVel);
++  const Vector3 vAntenna = f.kVelocity + Vector3(leverVelEcef);
++  const double expected = g.offset + g.velCoeff.dot(vAntenna);
++  Matrix Hpose, Hvel;
++  const Vector err = factor.evaluateError(pose, f.kVelocity, &Hpose, &Hvel);
++  EXPECT_DOUBLES_EQUAL(expected, err(0), 1e-6);
++
++  const Matrix HposeNum = numericalDerivative21<Vector, Pose3, Vector3>(
++      [&](const Pose3& p, const Vector3& v) {
++        return factor.evaluateError(p, v);
++      },
++      pose, f.kVelocity, 1e-5);
++  const Matrix HvelNum = numericalDerivative22<Vector, Pose3, Vector3>(
++      [&](const Pose3& p, const Vector3& v) {
++        return factor.evaluateError(p, v);
++      },
++      pose, f.kVelocity, 1e-5);
++  EXPECT(assert_equal(HposeNum, Hpose, 1e-5));
++  EXPECT(assert_equal(HvelNum, Hvel, 1e-5));
++}
++
++// Verifies SingleDifferenceDopplerFactorArm model and Jacobians in nav frame.
++TEST(SingleDifferenceDopplerFactorArm, ModelAndJacobiansNav) {
++  const SingleDiffTestFixture f;
++  const Pose3 ecefTnav = tokyo::ecefTnav();
++  const Pose3 pose(Rot3::Ypr(0.1, -0.2, 0.3), Point3(1, 2, 3));
++  const auto factor = SingleDifferenceDopplerFactorArm(
++      Key(1), Key(2), kDopplerTarget, kDopplerRef, kLambdaL1, kLambdaL1,
++      f.kSatPosTarget, f.kSatVelTarget, f.kSatPosRef, f.kSatVelRef,
++      f.kReceiverPos, f.kLeverArm, ecefTnav, f.kAngularVelocity,
++      kSatClkDriftTarget, kSatClkDriftRef, f.kModel);
++
++  const Geometry g = f.expectedGeometry();
++  const Point3 leverVel = f.kAngularVelocity.cross(f.kLeverArm);
++  const Point3 leverVelNav = pose.rotation().rotate(leverVel);
++  const Point3 leverVelEcef = ecefTnav.rotation().rotate(leverVelNav);
++  const Vector3 vAntenna =
++      ecefTnav.rotation().matrix() * f.kVelocity + Vector3(leverVelEcef);
++  const double expected = g.offset + g.velCoeff.dot(vAntenna);
++  Matrix Hpose, Hvel;
++  const Vector err = factor.evaluateError(pose, f.kVelocity, &Hpose, &Hvel);
++  EXPECT_DOUBLES_EQUAL(expected, err(0), 1e-6);
++
++  const Matrix HposeNum = numericalDerivative21<Vector, Pose3, Vector3>(
++      [&](const Pose3& p, const Vector3& v) {
++        return factor.evaluateError(p, v);
++      },
++      pose, f.kVelocity, 1e-5);
++  const Matrix HvelNum = numericalDerivative22<Vector, Pose3, Vector3>(
++      [&](const Pose3& p, const Vector3& v) {
++        return factor.evaluateError(p, v);
++      },
++      pose, f.kVelocity, 1e-5);
++  EXPECT(assert_equal(HposeNum, Hpose, 1e-5));
++  EXPECT(assert_equal(HvelNum, Hvel, 1e-5));
++}
++
++// Verifies batched SingleDifferenceDopplerFactor matches multiple scalar
++// factors in error, Hessian/gradient, and LM optimization with Huber loss.
++TEST(SingleDifferenceDopplerFactor, BatchedEquivalenceWithHuber) {
++  const Point3 rcvPos = sample::kReceiverPos;
++  const Vector3 trueVel(4.5, -2.1, 1.2);
++  const auto pairs = sampleSingleDiffPairs(rcvPos, trueVel, 20.0);
++  const auto huber = noiseModel::mEstimator::Huber::Create(1.345);
++
++  NonlinearFactorGraph individualGraph;
++  SingleDifferenceDopplerFactor batchedAdd(Key(0), {}, huber);
++  std::vector<SingleDifferenceDopplerMeasurement> measurements;
++  measurements.reserve(pairs.size());
++  for (const auto& p : pairs) {
++    const auto model = noiseModel::Robust::Create(
++        huber, noiseModel::Diagonal::Sigmas(Vector1(p.sigma)));
++    individualGraph.emplace_shared<SingleDifferenceDopplerFactor>(
++        Key(0), p.dopplerTarget, p.dopplerRef, p.wavelengthTarget,
++        p.wavelengthRef, p.satPosTarget, p.satVelTarget, p.satPosRef,
++        p.satVelRef, rcvPos, p.satClkDriftTarget, p.satClkDriftRef, model);
++    const SingleDifferenceDopplerMeasurement meas(
++        p.dopplerTarget, p.dopplerRef, p.wavelengthTarget, p.wavelengthRef,
++        p.satPosTarget, p.satVelTarget, p.satPosRef, p.satVelRef, rcvPos,
++        p.satClkDriftTarget, p.satClkDriftRef, p.sigma);
++    batchedAdd.add(meas);
++    measurements.push_back(meas);
++  }
++  const SingleDifferenceDopplerFactor batchedVec(Key(0), measurements, huber);
++  EXPECT(batchedAdd.equals(batchedVec, 1e-12));
++  EXPECT_LONGS_EQUAL(static_cast<long>(pairs.size()),
++                     static_cast<long>(batchedVec.dim()));
++
++  Values initial;
++  initial.insert(Key(0), Vector3(trueVel + Vector3(1.0, -0.8, 0.5)));
++
++  NonlinearFactorGraph batchedGraph;
++  batchedGraph.add(batchedVec);
++
++  EXPECT_DOUBLES_EQUAL(individualGraph.error(initial),
++                       batchedGraph.error(initial), 1e-10);
++  const auto [H_indiv, g_indiv] = individualGraph.linearize(initial)->hessian();
++  const auto [H_batch, g_batch] = batchedGraph.linearize(initial)->hessian();
++  EXPECT(matricesRelativelyClose(H_indiv, H_batch));
++  EXPECT(matricesRelativelyClose(g_indiv, g_batch));
++
++  const Values solIndiv =
++      LevenbergMarquardtOptimizer(individualGraph, initial).optimize();
++  const Values solBatch =
++      LevenbergMarquardtOptimizer(batchedGraph, initial).optimize();
++  EXPECT(assert_equal(solIndiv.at<Vector3>(Key(0)),
++                      solBatch.at<Vector3>(Key(0)), 1e-6));
++}
++
++// Verifies batched SingleDifferenceDopplerFactorArm matches multiple scalar
++// factors in both ECEF and local nav frames with Huber loss.
++TEST(SingleDifferenceDopplerFactorArm, BatchedEquivalenceEcefAndNav) {
++  const Point3 rcvPos = sample::kReceiverPos;
++  const Point3 leverArm(0.3, -0.2, 0.6);
++  const Point3 omega(0.05, -0.04, 0.12);
++  const Pose3 ecef_T_nav = tokyo::ecefTnav();
++  const Pose3 navPose(Rot3::RzRyRx(0.15, -0.08, 0.5), Point3(0.0, 0.0, 0.0));
++  const Pose3 ecefPose = ecef_T_nav * navPose;
++  const Vector3 navVel(8.0, -2.5, 0.4);
++  const Vector3 ecefVel = ecef_T_nav.rotation().matrix() * navVel;
++  const Vector3 antVelEcef =
++      ecefVel + Vector3(ecefPose.rotation().rotate(omega.cross(leverArm)));
++  const auto pairs = sampleSingleDiffPairs(rcvPos, antVelEcef, 15.0);
++  const auto huber = noiseModel::mEstimator::Huber::Create(1.5);
++
++  std::vector<SingleDifferenceDopplerMeasurement> measurements;
++  measurements.reserve(pairs.size());
++  for (const auto& p : pairs) {
++    measurements.emplace_back(p.dopplerTarget, p.dopplerRef, p.wavelengthTarget,
++                              p.wavelengthRef, p.satPosTarget, p.satVelTarget,
++                              p.satPosRef, p.satVelRef, rcvPos,
++                              p.satClkDriftTarget, p.satClkDriftRef, p.sigma);
++  }
++
++  // ECEF frame.
++  SingleDifferenceDopplerFactorArm batchedEcef(Key(0), Key(1), leverArm, omega,
++                                               measurements, huber);
++  NonlinearFactorGraph indivEcef;
++  for (const auto& p : pairs) {
++    const auto model = noiseModel::Robust::Create(
++        huber, noiseModel::Diagonal::Sigmas(Vector1(p.sigma)));
++    indivEcef.emplace_shared<SingleDifferenceDopplerFactorArm>(
++        Key(0), Key(1), p.dopplerTarget, p.dopplerRef, p.wavelengthTarget,
++        p.wavelengthRef, p.satPosTarget, p.satVelTarget, p.satPosRef,
++        p.satVelRef, rcvPos, leverArm, omega, p.satClkDriftTarget,
++        p.satClkDriftRef, model);
++  }
++  Values valEcef;
++  valEcef.insert(Key(0), ecefPose * Pose3(Rot3::RzRyRx(0.03, -0.02, 0.04),
++                                          Point3(0, 0, 0)));
++  valEcef.insert(Key(1), Vector3(ecefVel + Vector3(0.5, -0.4, 0.2)));
++
++  EXPECT_DOUBLES_EQUAL(indivEcef.error(valEcef), batchedEcef.error(valEcef),
++                       1e-10);
++  NonlinearFactorGraph batchEcefGraph;
++  batchEcefGraph.add(batchedEcef);
++  const auto [H_ie, g_ie] = indivEcef.linearize(valEcef)->hessian();
++  const auto [H_be, g_be] = batchEcefGraph.linearize(valEcef)->hessian();
++  EXPECT(matricesRelativelyClose(H_ie, H_be));
++  EXPECT(matricesRelativelyClose(g_ie, g_be));
++
++  // Local nav frame with ecef_T_nav.
++  SingleDifferenceDopplerFactorArm batchedNav(
++      Key(0), Key(1), leverArm, ecef_T_nav, omega, measurements, huber);
++  NonlinearFactorGraph indivNav;
++  for (const auto& p : pairs) {
++    const auto model = noiseModel::Robust::Create(
++        huber, noiseModel::Diagonal::Sigmas(Vector1(p.sigma)));
++    indivNav.emplace_shared<SingleDifferenceDopplerFactorArm>(
++        Key(0), Key(1), p.dopplerTarget, p.dopplerRef, p.wavelengthTarget,
++        p.wavelengthRef, p.satPosTarget, p.satVelTarget, p.satPosRef,
++        p.satVelRef, rcvPos, leverArm, ecef_T_nav, omega, p.satClkDriftTarget,
++        p.satClkDriftRef, model);
++  }
++  Values valNav;
++  valNav.insert(Key(0), navPose * Pose3(Rot3::RzRyRx(0.03, -0.02, 0.04),
++                                        Point3(0, 0, 0)));
++  valNav.insert(Key(1), Vector3(navVel + Vector3(0.5, -0.4, 0.2)));
++
++  EXPECT_DOUBLES_EQUAL(indivNav.error(valNav), batchedNav.error(valNav), 1e-10);
++  NonlinearFactorGraph batchNavGraph;
++  batchNavGraph.add(batchedNav);
++  const auto [H_in, g_in] = indivNav.linearize(valNav)->hessian();
++  const auto [H_bn, g_bn] = batchNavGraph.linearize(valNav)->hessian();
++  EXPECT(matricesRelativelyClose(H_in, H_bn));
++  EXPECT(matricesRelativelyClose(g_in, g_bn));
++}
++
++// Verifies packed Jacobian blocks match evaluateError Jacobians for nav arm.
++TEST(SingleDifferenceDopplerFactorArm, WhitenedNavigationJacobian) {
++  const Pose3 pose(Rot3::RzRyRx(0.1, -0.2, 0.3), Point3::Zero());
++  const Vector3 velocity(1.0, 2.0, -1.0);
++  const Values values{{0, genericValue(pose)}, {1, genericValue(velocity)}};
++  SingleDifferenceDopplerFactorArm factor(0, 1, Point3(1, 0, 0),
++                                          tokyo::ecefTnav(), Point3(0, 0, 0.5));
++  for (const auto& p : sampleSingleDiffPairs(sample::kReceiverPos, velocity)) {
++    factor.add({p.dopplerTarget, p.dopplerRef, p.wavelengthTarget,
++                p.wavelengthRef, p.satPosTarget, p.satVelTarget, p.satPosRef,
++                p.satVelRef, sample::kReceiverPos, p.satClkDriftTarget,
++                p.satClkDriftRef, p.sigma});
++  }
++  Matrix Hpose, Hvel;
++  const Vector errors = factor.evaluateError(pose, velocity, &Hpose, &Hvel);
++  Matrix expected(errors.size(), 10);
++  expected << Hpose, Hvel, -errors;
++  for (Eigen::Index i = 0; i < expected.rows(); ++i) {
++    expected.row(i) /= factor.measurements()[static_cast<size_t>(i)].sigma;
++  }
++  EXPECT(matricesRelativelyClose(
++      expected, factor.linearize(values)->augmentedJacobian()));
++}
++
++// Verifies empty batched SD Doppler factor behavior and invalid sigma check.
++TEST(SingleDifferenceDopplerFactor, EmptyAndValidation) {
++  SingleDifferenceDopplerFactor empty(Key(0));
++  Values values;
++  values.insert(Key(0), Vector3(0.0, 0.0, 0.0));
++  EXPECT_LONGS_EQUAL(0, static_cast<long>(empty.dim()));
++  EXPECT_DOUBLES_EQUAL(0.0, empty.error(values), 1e-12);
++  CHECK(empty.linearize(values) != nullptr);
++  THROWS_EXCEPTION(empty.offset());
++  THROWS_EXCEPTION(empty.velocityCoefficient());
++
++  const SingleDiffTestFixture f;
++  THROWS_EXCEPTION(SingleDifferenceDopplerMeasurement(
++      kDopplerTarget, kDopplerRef, kLambdaL1, kLambdaL1, f.kSatPosTarget,
++      f.kSatVelTarget, f.kSatPosRef, f.kSatVelRef, f.kReceiverPos, 0.0, 0.0,
++      0.0));
++}
++
++}  // namespace single_difference_doppler
++/* ************************************************************************* */
++
  int main() {
    TestResult tr;
+   return TestRegistry::runAllTests(tr);
 --- gtsam-4.3.0.orig/gtsam/navigation/tests/testEquivariantFilter.cpp
 +++ gtsam-4.3.0/gtsam/navigation/tests/testEquivariantFilter.cpp
 @@ -23,6 +23,7 @@
@@ -76791,7 +78380,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  BOOST_CLASS_EXPORT_GUID(SharedNoiseModel, "gtsam_SharedNoiseModel")
  BOOST_CLASS_EXPORT_GUID(SharedDiagonal, "gtsam_SharedDiagonal")
  BOOST_CLASS_EXPORT_GUID(PreintegratedImuMeasurements,
-@@ -671,6 +674,69 @@ TEST(UndifferencedCarrierPhaseFactorArm,
+@@ -671,6 +674,97 @@ TEST(UndifferencedCarrierPhaseFactorArm,
  }
  
  /* ************************************************************************* */
@@ -76852,6 +78441,34 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  const Pose3 ecef_T_nav(Rot3::RzRyRx(0.1, 0.2, 0.3), Point3(1e6, 2e6, 3e6));
 +  DopplerFactorArm fArm(0, 1, 2, 3, Point3(0.2, -0.1, 0.5), ecef_T_nav,
 +                        Point3(0.05, -0.02, 0.1), 0.5, f.measurements(), huber);
++  EXPECT(equalsObj(fArm));
++  EXPECT(equalsXML(fArm));
++  EXPECT(equalsBinary(fArm));
++}
++
++/* ************************************************************************* */
++// Round-trips batched SingleDifferenceDopplerFactor and
++// SingleDifferenceDopplerFactorArm with Huber.
++TEST(SingleDifferenceDopplerFactor, BatchedSerialization) {
++  const auto huber = noiseModel::mEstimator::Huber::Create(1.5);
++  const Point3 rcvPos(-3.9e6, 3.3e6, 3.7e6);
++  const Point3 satRefPos(-5.8e6, -2.2e7, -1.2e7);
++  const Point3 satRefVel(-1300.0, 2500.0, 900.0);
++  SingleDifferenceDopplerFactor f(0, {}, huber);
++  f.add({-1200.0, -1400.0, 0.19029367, 0.19029367, Point3(-1.5e7, 2.0e7, 1.0e7),
++         Point3(-1200.0, 2400.0, 800.0), satRefPos, satRefVel, rcvPos, 1.2e-9,
++         0.8e-9, 0.05});
++  f.add({850.0, -1400.0, 0.25482805, 0.19029367, Point3(-2.1e7, 1.1e7, 1.4e7),
++         Point3(1800.0, -900.0, 1500.0), satRefPos, satRefVel, rcvPos, -0.8e-9,
++         0.8e-9, 0.08});
++  EXPECT(equalsObj(f));
++  EXPECT(equalsXML(f));
++  EXPECT(equalsBinary(f));
++
++  const Pose3 ecef_T_nav(Rot3::RzRyRx(0.1, 0.2, 0.3), Point3(1e6, 2e6, 3e6));
++  SingleDifferenceDopplerFactorArm fArm(0, 1, Point3(0.2, -0.1, 0.5), ecef_T_nav,
++                                        Point3(0.05, -0.02, 0.1),
++                                        f.measurements(), huber);
 +  EXPECT(equalsObj(fArm));
 +  EXPECT(equalsXML(fArm));
 +  EXPECT(equalsBinary(fArm));
@@ -129225,7 +130842,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
 --- /dev/null
 +++ gtsam-4.3.0/matlab/containers.i
-@@ -0,0 +1,16 @@
+@@ -0,0 +1,17 @@
 +// MATLAB container proxies. Python uses native lists through STL conversion.
 +namespace std {
 +#include <vector>
@@ -129241,6 +130858,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +typedef std::vector<gtsam::AugmentedLagrangianSolverState> vectorAugmentedLagrangianSolverState;
 +typedef std::vector<gtsam::PseudorangeMeasurement> vectorPseudorangeMeasurement;
 +typedef std::vector<gtsam::DopplerMeasurement> vectorDopplerMeasurement;
++typedef std::vector<gtsam::SingleDifferenceDopplerMeasurement> vectorSingleDifferenceDopplerMeasurement;
 +}
 --- gtsam-4.3.0.orig/matlab/gtsam_examples/CustomFactorExample.m
 +++ gtsam-4.3.0/matlab/gtsam_examples/CustomFactorExample.m
@@ -129311,7 +130929,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +end
 --- /dev/null
 +++ gtsam-4.3.0/matlab/gtsam_tests/testBatchedGnss.m
-@@ -0,0 +1,26 @@
+@@ -0,0 +1,32 @@
 +% MATLAB measurement vectors can be passed to either form of each factor.
 +function testBatchedGnss
 +origin = zeros(3, 1);
@@ -129337,6 +130955,12 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +assert(rateFactor.size() == 3 && rateFactor.dim() == 1);
 +assert(rateFactor.evaluateError(origin, 0, 0) == 1);
 +assert(rateArm.evaluateError(gtsam.Pose3(), origin, 0, 0) == 1);
++
++reference = gtsam.DopplerMeasurement(1, 0.5, satellite, origin, origin);
++pairs = std.vectorSingleDifferenceDopplerMeasurement;
++pairs.push_back(gtsam.SingleDifferenceDopplerMeasurement(rates.at(0), reference));
++sd = gtsam.SingleDifferenceDopplerFactor(key, pairs);
++assert(sd.evaluateError(origin) == 0.5);
 +end
 --- /dev/null
 +++ gtsam-4.3.0/matlab/gtsam_tests/testFixedLagSmootherRetention.m
@@ -176469,6 +178093,1221 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    }
   ],
   "metadata": {
+--- /dev/null
++++ gtsam-4.3.0/python/gtsam/examples/navigation/SingleDifferenceDopplerExample.ipynb
+@@ -0,0 +1,1212 @@
++{
++ "cells": [
++  {
++   "cell_type": "markdown",
++   "id": "02e10e7f",
++   "metadata": {},
++   "source": [
++    "# Clock-Free GNSS Velocity from Single-Difference Doppler\n",
++    "\n",
++    "<a href=\"https://colab.research.google.com/github/borglab/gtsam/blob/develop/python/gtsam/examples/navigation/SingleDifferenceDopplerExample.ipynb\" target=\"_parent\"><img src=\"https://colab.research.google.com/assets/colab-badge.svg\" alt=\"Open In Colab\"/></a>\n",
++    "\n",
++    "## Overview\n",
++    "Undifferenced `DopplerFactor` estimates receiver velocity jointly with a chain of receiver clock-bias states `[v_k, b_{k-1}, b_k]`. In clock-free RTK or GNSS/IMU graphs built with `DoubleDifference*` factors, however, there are no receiver clock states.\n",
++    "\n",
++    "`SingleDifferenceDopplerFactor` differences Doppler measurements between two satellites at the **same epoch**, cancelling the receiver clock drift algebraically. This notebook runs `SingleDifferenceDopplerFactor` on the same 1 Hz geodetic dataset as `DopplerVelocityExample.ipynb`, compares it directly against `DopplerFactor`, and verifies that it still provides a valid constraint down to 2 satellites."
++   ]
++  },
++  {
++   "cell_type": "markdown",
++   "id": "802efc1b",
++   "metadata": {
++    "tags": [
++     "remove-cell"
++    ]
++   },
++   "source": [
++    "GTSAM Copyright 2010-2026, Georgia Tech Research Corporation,\n",
++    "Atlanta, Georgia 30332-0415\n",
++    "All Rights Reserved\n",
++    "\n",
++    "Authors: Frank Dellaert, et al. (see THANKS for the full author list)\n",
++    "\n",
++    "See LICENSE for the license information"
++   ]
++  },
++  {
++   "cell_type": "code",
++   "execution_count": 1,
++   "id": "764c5f8a",
++   "metadata": {
++    "tags": [
++     "remove-cell"
++    ]
++   },
++   "outputs": [],
++   "source": [
++    "try:\n",
++    "    import google.colab  # noqa: F401\n",
++    "    %pip install --quiet numpy plotly gtsam-develop\n",
++    "    !mkdir -p data\n",
++    "    !wget -q https://raw.githubusercontent.com/borglab/gtsam/develop/python/gtsam/examples/data/doppler_velocity_example.npz -O data/doppler_velocity_example.npz\n",
++    "except ImportError:\n",
++    "    pass"
++   ]
++  },
++  {
++   "cell_type": "code",
++   "execution_count": 2,
++   "id": "ab6420d8",
++   "metadata": {},
++   "outputs": [
++    {
++     "name": "stdout",
++     "output_type": "stream",
++     "text": [
++      "prepared data: ../data/doppler_velocity_example.npz\n"
++     ]
++    }
++   ],
++   "source": [
++    "from pathlib import Path\n",
++    "\n",
++    "import numpy as np\n",
++    "import plotly.graph_objects as go\n",
++    "\n",
++    "import gtsam\n",
++    "from gtsam import symbol\n",
++    "\n",
++    "DATA_FILE = Path(\"data/doppler_velocity_example.npz\")\n",
++    "if not DATA_FILE.exists():\n",
++    "    DATA_FILE = Path(\"../data/doppler_velocity_example.npz\")\n",
++    "print(\"prepared data:\", DATA_FILE)"
++   ]
++  },
++  {
++   "cell_type": "markdown",
++   "id": "d504b79a",
++   "metadata": {},
++   "source": [
++    "## The measurements\n",
++    "\n",
++    "We reuse the prepared 1 Hz static geodetic dataset (`doppler_velocity_example.npz`), which contains L1 Doppler, satellite ECEF position/velocity, satellite clock drift, carrier wavelength, and elevation for GPS/Galileo/QZSS satellites above a 15° elevation mask."
++   ]
++  },
++  {
++   "cell_type": "code",
++   "execution_count": 3,
++   "id": "285dead6",
++   "metadata": {},
++   "outputs": [
++    {
++     "name": "stdout",
++     "output_type": "stream",
++     "text": [
++      "301 epochs at 1 Hz, 18.0 satellites per factor epoch\n",
++      "surveyed marker (true velocity = 0): [-3962108.7007  3381309.5532  3668678.6648]\n"
++     ]
++    }
++   ],
++   "source": [
++    "with np.load(DATA_FILE) as archive:\n",
++    "    data = {name: archive[name] for name in archive.files}\n",
++    "num_epochs = len(data[\"epoch_dt\"])\n",
++    "num_observations = len(data[\"doppler\"])\n",
++    "mean_satellites = num_observations / (num_epochs - 1)\n",
++    "print(f\"{num_epochs} epochs at 1 Hz, \"\n",
++    "      f\"{mean_satellites:.1f} satellites per factor epoch\")\n",
++    "print(f\"surveyed marker (true velocity = 0): {data['receiver_ecef']}\")"
++   ]
++  },
++  {
++   "cell_type": "markdown",
++   "id": "223fb095",
++   "metadata": {},
++   "source": [
++    "## Clock-free factor graph vs. undifferenced Doppler\n",
++    "\n",
++    "For each epoch $k$, we prepare each satellite observation once and use the highest-elevation satellite as the reference. We batch the $N-1$ differences into one factor on $V(k)$. In obstructed environments, signal quality can help identify an occluded reference.\n",
++    "\n",
++    "Each satellite has standard deviation $\\sigma_i = \\sigma / \\max(\\sin(\\mathrm{el}_i), 0.1)$. Each pair uses $\\sqrt{\\sigma_i^2 + \\sigma_{\\mathrm{ref}}^2}$. This diagonal approximation ignores correlations between pairs that share the reference.\n",
++    "\n",
++    "For comparison, we also build the undifferenced `DopplerFactor` graph with `[V(k), B(k-1), B(k)]` and a gauge prior on `B(0)`."
++   ]
++  },
++  {
++   "cell_type": "code",
++   "execution_count": 4,
++   "id": "e2e168a2",
++   "metadata": {},
++   "outputs": [
++    {
++     "name": "stdout",
++     "output_type": "stream",
++     "text": [
++      "SingleDifferenceDopplerFactor: 300 batched factors (5100 pairs), 300 states\n",
++      "Undifferenced DopplerFactor:   301 batched factors (5400 obs), 601 states\n"
++     ]
++    }
++   ],
++   "source": [
++    "V = lambda k: symbol('v', k)   # receiver ECEF velocity at epoch k\n",
++    "B = lambda k: symbol('b', k)   # receiver clock bias at epoch k\n",
++    "SIGMA = 0.05                   # zenith range-rate sigma [m/s]\n",
++    "receiver = gtsam.Point3(*data[\"receiver_ecef\"])\n",
++    "\n",
++    "def observation(i):\n",
++    "    return gtsam.DopplerMeasurement(\n",
++    "        data[\"doppler\"][i], data[\"wavelength\"][i],\n",
++    "        data[\"satellite_position\"][i], data[\"satellite_velocity\"][i],\n",
++    "        receiver, data[\"satellite_clock_drift\"][i],\n",
++    "        SIGMA / max(np.sin(data[\"elevation\"][i]), 0.1),\n",
++    "    )\n",
++    "\n",
++    "\n",
++    "sd_graph, sd_initial = gtsam.NonlinearFactorGraph(), gtsam.Values()\n",
++    "ud_graph, ud_initial = gtsam.NonlinearFactorGraph(), gtsam.Values()\n",
++    "ud_initial.insert(B(0), 0.0)\n",
++    "ud_graph.addPriorDouble(B(0), 0.0, gtsam.noiseModel.Isotropic.Sigma(1, 1e-9))\n",
++    "sd_measurements = ud_measurements = 0\n",
++    "for k in range(1, num_epochs):\n",
++    "    begin, end = data[\"epoch_offsets\"][k - 1:k + 1]\n",
++    "    obs = [observation(i) for i in range(begin, end)]\n",
++    "    ref = np.argmax(data[\"elevation\"][begin:end])\n",
++    "\n",
++    "    # One reference, one single-difference factor per epoch.\n",
++    "    pairs = [\n",
++    "        gtsam.SingleDifferenceDopplerMeasurement(target, obs[ref])\n",
++    "        for i, target in enumerate(obs) if i != ref\n",
++    "    ]\n",
++    "    sd_initial.insert(V(k), gtsam.Point3(0, 0, 0))\n",
++    "    sd_graph.add(gtsam.SingleDifferenceDopplerFactor(V(k), pairs))\n",
++    "    sd_measurements += len(pairs)\n",
++    "\n",
++    "    # The undifferenced factor uses the same observations and two clock keys.\n",
++    "    ud_initial.insert(V(k), gtsam.Point3(0, 0, 0))\n",
++    "    ud_initial.insert(B(k), 0.0)\n",
++    "    ud_graph.add(gtsam.DopplerFactor(V(k), B(k - 1), B(k), data[\"epoch_dt\"][k], obs))\n",
++    "    ud_measurements += len(obs)\n",
++    "\n",
++    "sd_result = gtsam.LevenbergMarquardtOptimizer(sd_graph, sd_initial).optimize()\n",
++    "ud_result = gtsam.LevenbergMarquardtOptimizer(ud_graph, ud_initial).optimize()\n",
++    "print(f\"SingleDifferenceDopplerFactor: {sd_graph.size()} batched factors ({sd_measurements} pairs), {sd_result.size()} states\")\n",
++    "print(f\"Undifferenced DopplerFactor:   {ud_graph.size()} batched factors ({ud_measurements} obs), {ud_result.size()} states\")"
++   ]
++  },
++  {
++   "cell_type": "markdown",
++   "id": "484bcb43",
++   "metadata": {},
++   "source": [
++    "## Accuracy comparison\n",
++    "\n",
++    "Since the station is static, the estimated velocity is directly the velocity error. We rotate both estimates into the local East/North/Up frame."
++   ]
++  },
++  {
++   "cell_type": "code",
++   "execution_count": 5,
++   "id": "bb2a647a",
++   "metadata": {},
++   "outputs": [
++    {
++     "name": "stdout",
++     "output_type": "stream",
++     "text": [
++      "SingleDifferenceDopplerFactor (clock-free):\n",
++      "  bias  E/N/U = +0.0002 +0.0000 +0.0011 m/s\n",
++      "  RMS   E/N/U =  0.0118  0.0118  0.0355 m/s\n",
++      "  horiz RMS 0.0168 m/s, 3D RMS 0.0393 m/s, worst 0.1120 m/s\n",
++      "DopplerFactor (with clock states):\n",
++      "  bias  E/N/U = +0.0003 +0.0002 +0.0005 m/s\n",
++      "  RMS   E/N/U =  0.0118  0.0126  0.0316 m/s\n",
++      "  horiz RMS 0.0173 m/s, 3D RMS 0.0360 m/s, worst 0.0973 m/s\n"
++     ]
++    }
++   ],
++   "source": [
++    "def report_enu(label, result):\n",
++    "    vel = np.array([result.atPoint3(V(k)) for k in range(1, num_epochs)])\n",
++    "    enu = vel @ data[\"ecef_R_enu\"].T\n",
++    "    print(f\"{label}:\")\n",
++    "    print(\"  bias  E/N/U = %+.4f %+.4f %+.4f m/s\" % tuple(enu.mean(axis=0)))\n",
++    "    print(\"  RMS   E/N/U =  %.4f  %.4f  %.4f m/s\" % tuple(np.sqrt((enu ** 2).mean(axis=0))))\n",
++    "    print(\"  horiz RMS %.4f m/s, 3D RMS %.4f m/s, worst %.4f m/s\"\n",
++    "          % (np.sqrt((enu[:, :2] ** 2).sum(axis=1).mean()),\n",
++    "             np.sqrt((enu ** 2).sum(axis=1).mean()),\n",
++    "             np.linalg.norm(enu, axis=1).max()))\n",
++    "    return enu\n",
++    "\n",
++    "sd_enu = report_enu(\"SingleDifferenceDopplerFactor (clock-free)\", sd_result)\n",
++    "ud_enu = report_enu(\"DopplerFactor (with clock states)\", ud_result)"
++   ]
++  },
++  {
++   "cell_type": "code",
++   "execution_count": 6,
++   "id": "41c78811",
++   "metadata": {},
++   "outputs": [
++    {
++     "data": {
++      "application/vnd.plotly.v1+json": {
++       "data": [
++        {
++         "line": {
++          "color": "#1f77b4",
++          "width": 1.2
++         },
++         "name": "SD East",
++         "type": "scatter",
++         "y": {
++          "bdata": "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",
++          "dtype": "f8"
++         }
++        },
++        {
++         "line": {
++          "color": "#1f77b4",
++          "dash": "dot",
++          "width": 1
++         },
++         "name": "UD East",
++         "opacity": 0.6,
++         "type": "scatter",
++         "y": {
++          "bdata": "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",
++          "dtype": "f8"
++         }
++        },
++        {
++         "line": {
++          "color": "#2ca02c",
++          "width": 1.2
++         },
++         "name": "SD North",
++         "type": "scatter",
++         "y": {
++          "bdata": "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",
++          "dtype": "f8"
++         }
++        },
++        {
++         "line": {
++          "color": "#2ca02c",
++          "dash": "dot",
++          "width": 1
++         },
++         "name": "UD North",
++         "opacity": 0.6,
++         "type": "scatter",
++         "y": {
++          "bdata": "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",
++          "dtype": "f8"
++         }
++        },
++        {
++         "line": {
++          "color": "#d62728",
++          "width": 1.2
++         },
++         "name": "SD Up",
++         "type": "scatter",
++         "y": {
++          "bdata": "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",
++          "dtype": "f8"
++         }
++        },
++        {
++         "line": {
++          "color": "#d62728",
++          "dash": "dot",
++          "width": 1
++         },
++         "name": "UD Up",
++         "opacity": 0.6,
++         "type": "scatter",
++         "y": {
++          "bdata": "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",
++          "dtype": "f8"
++         }
++        }
++       ],
++       "layout": {
++        "height": 400,
++        "margin": {
++         "b": 50,
++         "l": 60,
++         "r": 20,
++         "t": 50
++        },
++        "template": {
++         "data": {
++          "bar": [
++           {
++            "error_x": {
++             "color": "#2a3f5f"
++            },
++            "error_y": {
++             "color": "#2a3f5f"
++            },
++            "marker": {
++             "line": {
++              "color": "#E5ECF6",
++              "width": 0.5
++             },
++             "pattern": {
++              "fillmode": "overlay",
++              "size": 10,
++              "solidity": 0.2
++             }
++            },
++            "type": "bar"
++           }
++          ],
++          "barpolar": [
++           {
++            "marker": {
++             "line": {
++              "color": "#E5ECF6",
++              "width": 0.5
++             },
++             "pattern": {
++              "fillmode": "overlay",
++              "size": 10,
++              "solidity": 0.2
++             }
++            },
++            "type": "barpolar"
++           }
++          ],
++          "carpet": [
++           {
++            "aaxis": {
++             "endlinecolor": "#2a3f5f",
++             "gridcolor": "white",
++             "linecolor": "white",
++             "minorgridcolor": "white",
++             "startlinecolor": "#2a3f5f"
++            },
++            "baxis": {
++             "endlinecolor": "#2a3f5f",
++             "gridcolor": "white",
++             "linecolor": "white",
++             "minorgridcolor": "white",
++             "startlinecolor": "#2a3f5f"
++            },
++            "type": "carpet"
++           }
++          ],
++          "choropleth": [
++           {
++            "colorbar": {
++             "outlinewidth": 0,
++             "ticks": ""
++            },
++            "type": "choropleth"
++           }
++          ],
++          "contour": [
++           {
++            "colorbar": {
++             "outlinewidth": 0,
++             "ticks": ""
++            },
++            "colorscale": [
++             [
++              0.0,
++              "#0d0887"
++             ],
++             [
++              0.1111111111111111,
++              "#46039f"
++             ],
++             [
++              0.2222222222222222,
++              "#7201a8"
++             ],
++             [
++              0.3333333333333333,
++              "#9c179e"
++             ],
++             [
++              0.4444444444444444,
++              "#bd3786"
++             ],
++             [
++              0.5555555555555556,
++              "#d8576b"
++             ],
++             [
++              0.6666666666666666,
++              "#ed7953"
++             ],
++             [
++              0.7777777777777778,
++              "#fb9f3a"
++             ],
++             [
++              0.8888888888888888,
++              "#fdca26"
++             ],
++             [
++              1.0,
++              "#f0f921"
++             ]
++            ],
++            "type": "contour"
++           }
++          ],
++          "contourcarpet": [
++           {
++            "colorbar": {
++             "outlinewidth": 0,
++             "ticks": ""
++            },
++            "type": "contourcarpet"
++           }
++          ],
++          "heatmap": [
++           {
++            "colorbar": {
++             "outlinewidth": 0,
++             "ticks": ""
++            },
++            "colorscale": [
++             [
++              0.0,
++              "#0d0887"
++             ],
++             [
++              0.1111111111111111,
++              "#46039f"
++             ],
++             [
++              0.2222222222222222,
++              "#7201a8"
++             ],
++             [
++              0.3333333333333333,
++              "#9c179e"
++             ],
++             [
++              0.4444444444444444,
++              "#bd3786"
++             ],
++             [
++              0.5555555555555556,
++              "#d8576b"
++             ],
++             [
++              0.6666666666666666,
++              "#ed7953"
++             ],
++             [
++              0.7777777777777778,
++              "#fb9f3a"
++             ],
++             [
++              0.8888888888888888,
++              "#fdca26"
++             ],
++             [
++              1.0,
++              "#f0f921"
++             ]
++            ],
++            "type": "heatmap"
++           }
++          ],
++          "histogram": [
++           {
++            "marker": {
++             "pattern": {
++              "fillmode": "overlay",
++              "size": 10,
++              "solidity": 0.2
++             }
++            },
++            "type": "histogram"
++           }
++          ],
++          "histogram2d": [
++           {
++            "colorbar": {
++             "outlinewidth": 0,
++             "ticks": ""
++            },
++            "colorscale": [
++             [
++              0.0,
++              "#0d0887"
++             ],
++             [
++              0.1111111111111111,
++              "#46039f"
++             ],
++             [
++              0.2222222222222222,
++              "#7201a8"
++             ],
++             [
++              0.3333333333333333,
++              "#9c179e"
++             ],
++             [
++              0.4444444444444444,
++              "#bd3786"
++             ],
++             [
++              0.5555555555555556,
++              "#d8576b"
++             ],
++             [
++              0.6666666666666666,
++              "#ed7953"
++             ],
++             [
++              0.7777777777777778,
++              "#fb9f3a"
++             ],
++             [
++              0.8888888888888888,
++              "#fdca26"
++             ],
++             [
++              1.0,
++              "#f0f921"
++             ]
++            ],
++            "type": "histogram2d"
++           }
++          ],
++          "histogram2dcontour": [
++           {
++            "colorbar": {
++             "outlinewidth": 0,
++             "ticks": ""
++            },
++            "colorscale": [
++             [
++              0.0,
++              "#0d0887"
++             ],
++             [
++              0.1111111111111111,
++              "#46039f"
++             ],
++             [
++              0.2222222222222222,
++              "#7201a8"
++             ],
++             [
++              0.3333333333333333,
++              "#9c179e"
++             ],
++             [
++              0.4444444444444444,
++              "#bd3786"
++             ],
++             [
++              0.5555555555555556,
++              "#d8576b"
++             ],
++             [
++              0.6666666666666666,
++              "#ed7953"
++             ],
++             [
++              0.7777777777777778,
++              "#fb9f3a"
++             ],
++             [
++              0.8888888888888888,
++              "#fdca26"
++             ],
++             [
++              1.0,
++              "#f0f921"
++             ]
++            ],
++            "type": "histogram2dcontour"
++           }
++          ],
++          "mesh3d": [
++           {
++            "colorbar": {
++             "outlinewidth": 0,
++             "ticks": ""
++            },
++            "type": "mesh3d"
++           }
++          ],
++          "parcoords": [
++           {
++            "line": {
++             "colorbar": {
++              "outlinewidth": 0,
++              "ticks": ""
++             }
++            },
++            "type": "parcoords"
++           }
++          ],
++          "pie": [
++           {
++            "automargin": true,
++            "type": "pie"
++           }
++          ],
++          "scatter": [
++           {
++            "fillpattern": {
++             "fillmode": "overlay",
++             "size": 10,
++             "solidity": 0.2
++            },
++            "type": "scatter"
++           }
++          ],
++          "scatter3d": [
++           {
++            "line": {
++             "colorbar": {
++              "outlinewidth": 0,
++              "ticks": ""
++             }
++            },
++            "marker": {
++             "colorbar": {
++              "outlinewidth": 0,
++              "ticks": ""
++             }
++            },
++            "type": "scatter3d"
++           }
++          ],
++          "scattercarpet": [
++           {
++            "marker": {
++             "colorbar": {
++              "outlinewidth": 0,
++              "ticks": ""
++             }
++            },
++            "type": "scattercarpet"
++           }
++          ],
++          "scattergeo": [
++           {
++            "marker": {
++             "colorbar": {
++              "outlinewidth": 0,
++              "ticks": ""
++             }
++            },
++            "type": "scattergeo"
++           }
++          ],
++          "scattergl": [
++           {
++            "marker": {
++             "colorbar": {
++              "outlinewidth": 0,
++              "ticks": ""
++             }
++            },
++            "type": "scattergl"
++           }
++          ],
++          "scattermap": [
++           {
++            "marker": {
++             "colorbar": {
++              "outlinewidth": 0,
++              "ticks": ""
++             }
++            },
++            "type": "scattermap"
++           }
++          ],
++          "scatterpolar": [
++           {
++            "marker": {
++             "colorbar": {
++              "outlinewidth": 0,
++              "ticks": ""
++             }
++            },
++            "type": "scatterpolar"
++           }
++          ],
++          "scatterpolargl": [
++           {
++            "marker": {
++             "colorbar": {
++              "outlinewidth": 0,
++              "ticks": ""
++             }
++            },
++            "type": "scatterpolargl"
++           }
++          ],
++          "scatterternary": [
++           {
++            "marker": {
++             "colorbar": {
++              "outlinewidth": 0,
++              "ticks": ""
++             }
++            },
++            "type": "scatterternary"
++           }
++          ],
++          "surface": [
++           {
++            "colorbar": {
++             "outlinewidth": 0,
++             "ticks": ""
++            },
++            "colorscale": [
++             [
++              0.0,
++              "#0d0887"
++             ],
++             [
++              0.1111111111111111,
++              "#46039f"
++             ],
++             [
++              0.2222222222222222,
++              "#7201a8"
++             ],
++             [
++              0.3333333333333333,
++              "#9c179e"
++             ],
++             [
++              0.4444444444444444,
++              "#bd3786"
++             ],
++             [
++              0.5555555555555556,
++              "#d8576b"
++             ],
++             [
++              0.6666666666666666,
++              "#ed7953"
++             ],
++             [
++              0.7777777777777778,
++              "#fb9f3a"
++             ],
++             [
++              0.8888888888888888,
++              "#fdca26"
++             ],
++             [
++              1.0,
++              "#f0f921"
++             ]
++            ],
++            "type": "surface"
++           }
++          ],
++          "table": [
++           {
++            "cells": {
++             "fill": {
++              "color": "#EBF0F8"
++             },
++             "line": {
++              "color": "white"
++             }
++            },
++            "header": {
++             "fill": {
++              "color": "#C8D4E3"
++             },
++             "line": {
++              "color": "white"
++             }
++            },
++            "type": "table"
++           }
++          ]
++         },
++         "layout": {
++          "annotationdefaults": {
++           "arrowcolor": "#2a3f5f",
++           "arrowhead": 0,
++           "arrowwidth": 1
++          },
++          "autotypenumbers": "strict",
++          "coloraxis": {
++           "colorbar": {
++            "outlinewidth": 0,
++            "ticks": ""
++           }
++          },
++          "colorscale": {
++           "diverging": [
++            [
++             0,
++             "#8e0152"
++            ],
++            [
++             0.1,
++             "#c51b7d"
++            ],
++            [
++             0.2,
++             "#de77ae"
++            ],
++            [
++             0.3,
++             "#f1b6da"
++            ],
++            [
++             0.4,
++             "#fde0ef"
++            ],
++            [
++             0.5,
++             "#f7f7f7"
++            ],
++            [
++             0.6,
++             "#e6f5d0"
++            ],
++            [
++             0.7,
++             "#b8e186"
++            ],
++            [
++             0.8,
++             "#7fbc41"
++            ],
++            [
++             0.9,
++             "#4d9221"
++            ],
++            [
++             1,
++             "#276419"
++            ]
++           ],
++           "sequential": [
++            [
++             0.0,
++             "#0d0887"
++            ],
++            [
++             0.1111111111111111,
++             "#46039f"
++            ],
++            [
++             0.2222222222222222,
++             "#7201a8"
++            ],
++            [
++             0.3333333333333333,
++             "#9c179e"
++            ],
++            [
++             0.4444444444444444,
++             "#bd3786"
++            ],
++            [
++             0.5555555555555556,
++             "#d8576b"
++            ],
++            [
++             0.6666666666666666,
++             "#ed7953"
++            ],
++            [
++             0.7777777777777778,
++             "#fb9f3a"
++            ],
++            [
++             0.8888888888888888,
++             "#fdca26"
++            ],
++            [
++             1.0,
++             "#f0f921"
++            ]
++           ],
++           "sequentialminus": [
++            [
++             0.0,
++             "#0d0887"
++            ],
++            [
++             0.1111111111111111,
++             "#46039f"
++            ],
++            [
++             0.2222222222222222,
++             "#7201a8"
++            ],
++            [
++             0.3333333333333333,
++             "#9c179e"
++            ],
++            [
++             0.4444444444444444,
++             "#bd3786"
++            ],
++            [
++             0.5555555555555556,
++             "#d8576b"
++            ],
++            [
++             0.6666666666666666,
++             "#ed7953"
++            ],
++            [
++             0.7777777777777778,
++             "#fb9f3a"
++            ],
++            [
++             0.8888888888888888,
++             "#fdca26"
++            ],
++            [
++             1.0,
++             "#f0f921"
++            ]
++           ]
++          },
++          "colorway": [
++           "#636efa",
++           "#EF553B",
++           "#00cc96",
++           "#ab63fa",
++           "#FFA15A",
++           "#19d3f3",
++           "#FF6692",
++           "#B6E880",
++           "#FF97FF",
++           "#FECB52"
++          ],
++          "font": {
++           "color": "#2a3f5f"
++          },
++          "geo": {
++           "bgcolor": "white",
++           "lakecolor": "white",
++           "landcolor": "#E5ECF6",
++           "showlakes": true,
++           "showland": true,
++           "subunitcolor": "white"
++          },
++          "hoverlabel": {
++           "align": "left"
++          },
++          "hovermode": "closest",
++          "paper_bgcolor": "white",
++          "plot_bgcolor": "#E5ECF6",
++          "polar": {
++           "angularaxis": {
++            "gridcolor": "white",
++            "linecolor": "white",
++            "ticks": ""
++           },
++           "bgcolor": "#E5ECF6",
++           "radialaxis": {
++            "gridcolor": "white",
++            "linecolor": "white",
++            "ticks": ""
++           }
++          },
++          "scene": {
++           "xaxis": {
++            "backgroundcolor": "#E5ECF6",
++            "gridcolor": "white",
++            "gridwidth": 2,
++            "linecolor": "white",
++            "showbackground": true,
++            "ticks": "",
++            "zerolinecolor": "white"
++           },
++           "yaxis": {
++            "backgroundcolor": "#E5ECF6",
++            "gridcolor": "white",
++            "gridwidth": 2,
++            "linecolor": "white",
++            "showbackground": true,
++            "ticks": "",
++            "zerolinecolor": "white"
++           },
++           "zaxis": {
++            "backgroundcolor": "#E5ECF6",
++            "gridcolor": "white",
++            "gridwidth": 2,
++            "linecolor": "white",
++            "showbackground": true,
++            "ticks": "",
++            "zerolinecolor": "white"
++           }
++          },
++          "shapedefaults": {
++           "line": {
++            "color": "#2a3f5f"
++           }
++          },
++          "ternary": {
++           "aaxis": {
++            "gridcolor": "white",
++            "linecolor": "white",
++            "ticks": ""
++           },
++           "baxis": {
++            "gridcolor": "white",
++            "linecolor": "white",
++            "ticks": ""
++           },
++           "bgcolor": "#E5ECF6",
++           "caxis": {
++            "gridcolor": "white",
++            "linecolor": "white",
++            "ticks": ""
++           }
++          },
++          "title": {
++           "x": 0.05
++          },
++          "xaxis": {
++           "automargin": true,
++           "gridcolor": "white",
++           "linecolor": "white",
++           "ticks": "",
++           "title": {
++            "standoff": 15
++           },
++           "zerolinecolor": "white",
++           "zerolinewidth": 2
++          },
++          "yaxis": {
++           "automargin": true,
++           "gridcolor": "white",
++           "linecolor": "white",
++           "ticks": "",
++           "title": {
++            "standoff": 15
++           },
++           "zerolinecolor": "white",
++           "zerolinewidth": 2
++          }
++         }
++        },
++        "title": {
++         "text": "Static antenna velocity error: Single-Difference vs. Undifferenced Doppler"
++        },
++        "xaxis": {
++         "title": {
++          "text": "epoch [s]"
++         }
++        },
++        "yaxis": {
++         "title": {
++          "text": "velocity error [m/s]"
++         }
++        }
++       }
++      }
++     },
++     "metadata": {},
++     "output_type": "display_data"
++    }
++   ],
++   "source": [
++    "fig = go.Figure()\n",
++    "for i, (name, color) in enumerate(zip((\"East\", \"North\", \"Up\"),\n",
++    "                                      (\"#1f77b4\", \"#2ca02c\", \"#d62728\"))):\n",
++    "    fig.add_scatter(y=sd_enu[:, i], name=f\"SD {name}\", line=dict(width=1.2, color=color))\n",
++    "    fig.add_scatter(y=ud_enu[:, i], name=f\"UD {name}\",\n",
++    "                    line=dict(width=1, color=color, dash=\"dot\"), opacity=0.6)\n",
++    "fig.update_layout(\n",
++    "    title=\"Static antenna velocity error: Single-Difference vs. Undifferenced Doppler\",\n",
++    "    xaxis_title=\"epoch [s]\", yaxis_title=\"velocity error [m/s]\",\n",
++    "    height=400, margin=dict(l=60, r=20, t=50, b=50))\n",
++    "fig.show()"
++   ]
++  },
++  {
++   "cell_type": "markdown",
++   "id": "ba8ee0db",
++   "metadata": {},
++   "source": [
++    "## Minimum-constellation test (2 satellites)\n",
++    "\n",
++    "Undifferenced Doppler requires at least 4 satellites at an epoch to jointly resolve 3D velocity and clock drift. With `SingleDifferenceDopplerFactor`, **2 satellites** already yield one valid range-rate-difference factor on `V(k)`—useful in urban canyons when tightly coupled with IMU preintegration or a motion prior."
++   ]
++  },
++  {
++   "cell_type": "code",
++   "execution_count": 7,
++   "id": "6197843c",
++   "metadata": {},
++   "outputs": [
++    {
++     "name": "stdout",
++     "output_type": "stream",
++     "text": [
++      "2-satellite velocity estimate [m/s]: [ 0.05546449 -0.00458801  0.00460022]\n"
++     ]
++    }
++   ],
++   "source": [
++    "# Use only 2 satellites at epoch k=1 with a loose zero-velocity prior\n",
++    "two_sat_graph = gtsam.NonlinearFactorGraph()\n",
++    "two_sat_initial = gtsam.Values()\n",
++    "two_sat_initial.insert(V(1), gtsam.Point3(0, 0, 0))\n",
++    "two_sat_graph.addPriorPoint3(V(1), gtsam.Point3(0, 0, 0),\n",
++    "                             gtsam.noiseModel.Isotropic.Sigma(3, 1.0))\n",
++    "\n",
++    "begin, end = data[\"epoch_offsets\"][0:2]\n",
++    "ref = begin + int(np.argmax(data[\"elevation\"][begin:end]))\n",
++    "tgt = begin + int(np.argmin(data[\"elevation\"][begin:end]))\n",
++    "pair = gtsam.SingleDifferenceDopplerMeasurement(observation(tgt), observation(ref))\n",
++    "two_sat_graph.add(gtsam.SingleDifferenceDopplerFactor(V(1), [pair]))\n",
++    "\n",
++    "two_sat_result = gtsam.LevenbergMarquardtOptimizer(two_sat_graph, two_sat_initial).optimize()\n",
++    "print(\"2-satellite velocity estimate [m/s]:\", two_sat_result.atPoint3(V(1)))"
++   ]
++  },
++  {
++   "cell_type": "markdown",
++   "id": "3d9433a8",
++   "metadata": {},
++   "source": [
++    "## Sources\n",
++    "- [DopplerFactor.h](https://github.com/borglab/gtsam/blob/develop/gtsam/navigation/DopplerFactor.h) / [DopplerFactor.cpp](https://github.com/borglab/gtsam/blob/develop/gtsam/navigation/DopplerFactor.cpp)\n",
++    "- [SingleDifferenceDopplerFactor.ipynb](../../../../gtsam/navigation/doc/SingleDifferenceDopplerFactor.ipynb) -- reference documentation\n",
++    "- [DopplerVelocityExample.ipynb](DopplerVelocityExample.ipynb) -- undifferenced Doppler velocity example"
++   ]
++  }
++ ],
++ "metadata": {
++  "kernelspec": {
++   "display_name": "Python 3",
++   "language": "python",
++   "name": "python3"
++  },
++  "language_info": {
++   "codemirror_mode": {
++    "name": "ipython",
++    "version": 3
++   },
++   "file_extension": ".py",
++   "mimetype": "text/x-python",
++   "name": "python",
++   "nbconvert_exporter": "python",
++   "pygments_lexer": "ipython3",
++   "version": "3.12.16"
++  }
++ },
++ "nbformat": 4,
++ "nbformat_minor": 5
++}
 --- gtsam-4.3.0.orig/python/gtsam/examples/navigation/SinglePointPositioningExample.ipynb
 +++ gtsam-4.3.0/python/gtsam/examples/navigation/SinglePointPositioningExample.ipynb
 @@ -4,16 +4,9 @@
@@ -185505,7 +188344,15 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  from gtsam import (
 --- gtsam-4.3.0.orig/python/gtsam/tests/test_DopplerFactor.py
 +++ gtsam-4.3.0/python/gtsam/tests/test_DopplerFactor.py
-@@ -256,6 +256,79 @@ class TestDopplerFactorArm(GtsamTestCase
+@@ -8,6 +8,7 @@ See LICENSE for the license information
+ DopplerFactor / DopplerFactorArm python binding unit tests.
+ Author: inuex35
+ """
++import pickle
+ import unittest
+ 
+ import numpy as np
+@@ -256,6 +257,237 @@ class TestDopplerFactorArm(GtsamTestCase
                                          self.model)
          factor.serialize()
  
@@ -185581,6 +188428,164 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +        self.assertAlmostEqual(
 +            batched.error(values), indiv_graph.error(values), places=9)
 +        np.testing.assert_allclose(batched.leverArm(), lever, atol=1e-12)
++
++
++SAT_POS_TARGET = np.array([15524471.18, -6304441.44, 20851474.88])
++SAT_POS_REF = np.array([-5824269.46, -22935011.27, -12195522.22])
++SAT_VEL_TARGET = np.array([-1200.0, 2400.0, 800.0])
++SAT_VEL_REF = np.array([-1300.0, 2500.0, 900.0])
++RECEIVER_POS = np.array([-3961900.0, 3349000.0, 3698215.0])
++LAMBDA = 0.190293672798365
++SIGMA = 0.05
++
++
++class TestSingleDifferenceDopplerFactor(GtsamTestCase):
++    """Calls the wrapped single-difference Doppler factors through Python."""
++
++    def _factor(self):
++        return gtsam.SingleDifferenceDopplerFactor(
++            0, -1500.0, -1400.0, LAMBDA, LAMBDA, SAT_POS_TARGET,
++            SAT_VEL_TARGET, SAT_POS_REF, SAT_VEL_REF, RECEIVER_POS, 1.2e-9,
++            0.8e-9, gtsam.noiseModel.Isotropic.Sigma(1, SIGMA))
++
++    def test_error_at_rest(self):
++        """With zero velocity the error is the offset alone."""
++        factor = self._factor()
++        values = gtsam.Values()
++        values.insert(0, np.zeros(3))
++        expected = 0.5 * (factor.offset() / SIGMA) ** 2
++        self.assertAlmostEqual(factor.error(values), expected, places=6)
++
++    def test_arm_reduces_without_rotation(self):
++        """An identity pose and zero angular rate match the plain factor."""
++        plain = self._factor()
++        arm = gtsam.SingleDifferenceDopplerFactorArm(
++            1, 0, -1500.0, -1400.0, LAMBDA, LAMBDA, SAT_POS_TARGET,
++            SAT_VEL_TARGET, SAT_POS_REF, SAT_VEL_REF, RECEIVER_POS,
++            np.array([0.5, 0.1, -0.3]), np.zeros(3), 1.2e-9, 0.8e-9,
++            gtsam.noiseModel.Isotropic.Sigma(1, SIGMA))
++
++        plain_values = gtsam.Values()
++        plain_values.insert(0, np.zeros(3))
++        arm_values = gtsam.Values()
++        arm_values.insert(1, gtsam.Pose3())
++        arm_values.insert(0, np.zeros(3))
++        self.assertAlmostEqual(plain.error(plain_values), arm.error(arm_values),
++                               places=9)
++
++    def test_arm_nav_constructs(self):
++        """The ecef_T_nav constructor and error are usable from Python."""
++        ecef_t_nav = gtsam.Pose3(gtsam.Rot3.Ypr(0.3, -0.2, 0.5),
++                                 gtsam.Point3(1, 2, 3))
++        factor = gtsam.SingleDifferenceDopplerFactorArm(
++            1, 0, -1500.0, -1400.0, LAMBDA, LAMBDA, SAT_POS_TARGET,
++            SAT_VEL_TARGET, SAT_POS_REF, SAT_VEL_REF, RECEIVER_POS,
++            np.array([0.5, 0.1, -0.3]), ecef_t_nav,
++            np.array([0.01, -0.02, 0.05]), 1.2e-9, 0.8e-9,
++            gtsam.noiseModel.Isotropic.Sigma(1, SIGMA))
++        values = gtsam.Values()
++        values.insert(1, gtsam.Pose3(gtsam.Rot3.Ypr(0.1, -0.2, 0.3),
++                                     gtsam.Point3(1, 2, 3)))
++        values.insert(0, np.array([0.3, -0.1, 0.05]))
++        self.assertGreater(factor.error(values), 0.0)
++
++    def test_precomputed_pair(self):
++        """Independent satellite sigmas combine in quadrature."""
++        target = gtsam.DopplerMeasurement(
++            -1500.0, LAMBDA, SAT_POS_TARGET, SAT_VEL_TARGET, RECEIVER_POS,
++            1.2e-9, 0.03)
++        reference = gtsam.DopplerMeasurement(
++            -1400.0, LAMBDA, SAT_POS_REF, SAT_VEL_REF, RECEIVER_POS,
++            0.8e-9, 0.04)
++        pair = gtsam.SingleDifferenceDopplerMeasurement(target, reference)
++        self.assertTrue(gtsam.SingleDifferenceDopplerFactor(0, [pair]).equals(
++            self._factor(), 1e-12))
++
++    def test_batched_matches_multiple_scalar_factors_with_huber(self):
++        """Batched SingleDifferenceDopplerFactor matches scalar factors."""
++        pairs = [
++            (-1500.0, -1400.0, LAMBDA, LAMBDA, SAT_POS_TARGET, SAT_VEL_TARGET,
++             SAT_POS_REF, SAT_VEL_REF, 1.2e-9, 0.8e-9, 0.05),
++            (-900.0, -1400.0, LAMBDA, LAMBDA,
++             np.array([-1.5e7, 2.1e7, 0.8e7]),
++             np.array([-600.0, -2100.0, 1200.0]),
++             SAT_POS_REF, SAT_VEL_REF, 2.1e-9, 0.8e-9, 0.08),
++        ]
++        huber = gtsam.noiseModel.mEstimator.Huber.Create(1.345)
++        batched_add = gtsam.SingleDifferenceDopplerFactor(0, robust=huber)
++        meas_list = []
++        indiv_graph = gtsam.NonlinearFactorGraph()
++        for (d_t, d_r, l_t, l_r, p_t, v_t, p_r, v_r, c_t, c_r, sigma) in pairs:
++            meas = gtsam.SingleDifferenceDopplerMeasurement(
++                d_t, d_r, l_t, l_r, p_t, v_t, p_r, v_r, RECEIVER_POS, c_t, c_r,
++                sigma)
++            batched_add.add(meas)
++            meas_list.append(meas)
++            model = gtsam.noiseModel.Robust.Create(
++                huber, gtsam.noiseModel.Diagonal.Sigmas(np.array([sigma])))
++            indiv_graph.add(
++                gtsam.SingleDifferenceDopplerFactor(
++                    0, d_t, d_r, l_t, l_r, p_t, v_t, p_r, v_r, RECEIVER_POS,
++                    c_t, c_r, model))
++
++        batched_vec = gtsam.SingleDifferenceDopplerFactor(0, meas_list, huber)
++        self.assertEqual(batched_add.size(), 1)
++        self.assertEqual(batched_add.dim(), len(pairs))
++        self.assertTrue(batched_add.equals(batched_vec, 1e-12))
++
++        values = gtsam.Values()
++        values.insert(0, np.array([2.5, -1.2, 0.4]))
++        self.assertAlmostEqual(
++            batched_vec.error(values), indiv_graph.error(values), places=9)
++
++    def test_arm_batched_matches_multiple_scalar_factors(self):
++        """Batched SingleDifferenceDopplerFactorArm matches scalar factors."""
++        lever = np.array([0.5, 0.1, -0.3])
++        omega = np.array([0.01, -0.02, 0.05])
++        ecef_t_nav = gtsam.Pose3(gtsam.Rot3.Ypr(0.3, -0.2, 0.5),
++                                 gtsam.Point3(1, 2, 3))
++        nav_pose = gtsam.Pose3(gtsam.Rot3.Ypr(0.1, -0.2, 0.3), np.zeros(3))
++        pairs = [
++            (-1500.0, -1400.0, LAMBDA, LAMBDA, SAT_POS_TARGET, SAT_VEL_TARGET,
++             SAT_POS_REF, SAT_VEL_REF, 1.2e-9, 0.8e-9, 0.06),
++            (-900.0, -1400.0, LAMBDA, LAMBDA,
++             np.array([-1.5e7, 2.1e7, 0.8e7]),
++             np.array([-600.0, -2100.0, 1200.0]),
++             SAT_POS_REF, SAT_VEL_REF, 2.1e-9, 0.8e-9, 0.09),
++        ]
++        meas_list = [
++            gtsam.SingleDifferenceDopplerMeasurement(
++                d_t, d_r, l_t, l_r, p_t, v_t, p_r, v_r, RECEIVER_POS, c_t, c_r,
++                sigma)
++            for (d_t, d_r, l_t, l_r, p_t, v_t, p_r, v_r, c_t, c_r, sigma) in
++            pairs
++        ]
++        batched = gtsam.SingleDifferenceDopplerFactorArm(
++            1, 0, lever, ecef_t_nav, omega, meas_list)
++        indiv_graph = gtsam.NonlinearFactorGraph()
++        for (d_t, d_r, l_t, l_r, p_t, v_t, p_r, v_r, c_t, c_r, sigma) in pairs:
++            model = gtsam.noiseModel.Diagonal.Sigmas(np.array([sigma]))
++            indiv_graph.add(
++                gtsam.SingleDifferenceDopplerFactorArm(
++                    1, 0, d_t, d_r, l_t, l_r, p_t, v_t, p_r, v_r, RECEIVER_POS,
++                    lever, ecef_t_nav, omega, c_t, c_r, model))
++
++        values = gtsam.Values()
++        values.insert(1, nav_pose)
++        values.insert(0, np.array([5.0, -2.0, 0.3]))
++        self.assertEqual(batched.size(), 2)
++        self.assertEqual(batched.dim(), len(pairs))
++        self.assertAlmostEqual(
++            batched.error(values), indiv_graph.error(values), places=9)
++        np.testing.assert_allclose(batched.leverArm(), lever, atol=1e-12)
++
++    @unittest.skipUnless(hasattr(gtsam.SingleDifferenceDopplerFactor, 'serialize'),
++                         'Serialization not enabled')
++    def test_pickle(self):
++        """Pickle round-trip preserves factor equality."""
++        factor = self._factor()
++        unpickled = pickle.loads(pickle.dumps(factor))
++        self.assertTrue(factor.equals(unpickled, 1e-9))
 +
  
  if __name__ == "__main__":
