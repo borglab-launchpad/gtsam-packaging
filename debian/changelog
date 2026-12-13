@@ -1,10 +1,33 @@
-gtsam (4.3.0-0ubuntu14~114.gbp7dde11) UNRELEASED; urgency=medium
+gtsam (4.3.0-0ubuntu14~115.gbp7724c9) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @7724c94186aaef34dce270b975e5d10738dd428b **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @7dde117ccdb46702018a706d559fc3ddf65f150a **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Sun, 13 Dec 2026 18:50:57 +0000
+  [ dellaert@gmail.com ]
+  * Differentiate batches with one undamped Bayes tree per graph
+  * Enforce the shared graph topology before batched differentiation
+  * Validate residual and shared parameter dimensions in batch gradients
+  * Brace batch gradient and topology checks for Google Clang-Tidy rules
+
+  [ Bayram Gök ]
+  * Allow paired aiding-noise experiments in AUV scenario examples
+  * Document the paired aiding test using GTSAM source conventions
+
+  [ DLuminary ]
+  * Wrap PreintegrationBase::integrateMeasurements and validate its batches
+  * Accept matrix views in integrateMeasurements and reject infinite time steps
+
+  [ Frank Dellaert ]
+  * Share localization graph setup and clarify the SDP comparison
+  * Check feasible graph errors and report primal discrepancies separately
+  * Import only the IMU scenario names used by testAidingNoise
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Sun, 13 Dec 2026 23:34:08 +0000
 
 gtsam (4.3.0-0ubuntu14~113.gbp2efccb) resolute; urgency=medium
 
