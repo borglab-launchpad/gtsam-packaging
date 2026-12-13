@@ -1,10 +1,24 @@
-gtsam-no-tbb (4.3.0-0ubuntu16~120.gbpb27fe7) UNRELEASED; urgency=medium
+gtsam-no-tbb (4.3.0-0ubuntu16~121.gbpcda4ab) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @cda4ab4ce1d155b0223f19fd816463b546e5d5ed **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @b27fe7b72fc93b16fb8a6e4930d9bc968252a70d **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Sun, 13 Dec 2026 21:14:01 +0000
+  [ dellaert@gmail.com ]
+  * Differentiate batches with one undamped Bayes tree per graph
+  * Enforce the shared graph topology before batched differentiation
+  * Validate residual and shared parameter dimensions in batch gradients
+  * Brace batch gradient and topology checks for Google Clang-Tidy rules
+
+  [ DLuminary ]
+  * Wrap PreintegrationBase::integrateMeasurements and validate its batches
+  * Accept matrix views in integrateMeasurements and reject infinite time steps
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Sun, 13 Dec 2026 23:33:06 +0000
 
 gtsam-no-tbb (4.3.0-0ubuntu16~119.gbpe1e4e6) resolute; urgency=medium
 

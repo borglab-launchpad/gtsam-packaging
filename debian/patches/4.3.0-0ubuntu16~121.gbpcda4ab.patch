@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Borglab Builder <borglab.launchpad@gmail.com>
-Date: Dec, 13 2026 21:11:54 +0000
+Date: Dec, 13 2026 23:33:07 +0000
 Subject: [PATCH] <short summary of the patch>
 
 TODO: Put a short summary on the line above and replace this paragraph
@@ -2015,7 +2015,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  CUDA optimizers prepare a linear system and hand it to
  `gtsam::cuda::LinearSolverSession`. The session owns reusable solver state,
  validates the selected backend, and reports backend-independent statistics.
-@@ -78,6 +80,59 @@ against a prebuilt GTSAM but cannot buil
+@@ -78,6 +80,93 @@ against a prebuilt GTSAM but cannot buil
  Projects consuming an installed GTSAM locate cuDSS the same way through
  `GTSAMConfig.cmake`, so `CUDSS_ROOT` applies to them too.
  
@@ -2072,10 +2072,44 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +`DenseCholesky` and an optional repeat count. Both benchmarks check all
 +estimates against independent CPU LM.
 +
++### Differentiating the optimized paths
++
++Pass the original graphs and their optimized values to `gtsam.BatchedGradients`.
++Whether the solutions came from CPU LM or `gtsam.cuda.optimizeBatch`, the
++constructor checks the same topology contract. Each solution must contain exactly
++the graph's variable keys, including those of inactive factors, with matching
++tangent dimensions across the batch. Each variable must occur in a factor that
++declares at least one residual row. Every factor slot must agree on presence,
++ordered keys, declared residual dimension, and sendability. A mismatch
++raises `ValueError` in Python (`std::invalid_argument` in C++) with the input
++index before any Bayes tree is built.
++
++Measurements, noise parameters, and factor activity at the solution may differ.
++Each active factor must return its declared number of residual rows and one
++Jacobian block of the correct width per key. Each graph supplies these
++Jacobians at its own optimized values. Its undamped Gaussian Bayes tree is built
++on the CPU and queried with the same two sparse substitutions as `gtsam.Gradients`.
++
++```python
++solutions = gtsam.cuda.optimizeBatch(graphs, initials, params).values
++gradients = gtsam.BatchedGradients(graphs, solutions)
++contributions = gradients.backward(loss_seeds, [calibration_tag], [odometry_noise])
++```
++
++Supply one `VectorValues` loss seed per graph. A single pullback per graph
++serves all requested parameter tags and noise models. For graph `i`,
++`contributions[i].parameters[0]` is the calibration contribution and
++`contributions[i].noise[0]` is the sigma contribution for that noise model
++instance. An absent contribution is `None`. The caller chooses how to weight
++and reduce contributions across graphs. Run
++`python timing/cuda_sparse/timeBatchedGradients.py` with a CUDA-enabled Python
++build and PyTorch to measure optimization, tree construction, substitutions
++and the learned odometry factor callbacks.
++
  ## Ordering
  
  Set the inherited optional `Ordering` when using cuDSS. The frontend validates
-@@ -160,8 +215,8 @@ print(result.finalError, result.iteratio
+@@ -160,8 +249,8 @@ print(result.finalError, result.iteratio
  values = result.optimizedValues
  ```
  
@@ -76023,6 +76057,89 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +struct traits<NhcFactorCalib> : public Testable<NhcFactorCalib> {};
 +
 +}  // namespace gtsam
+--- gtsam-no-tbb-4.3.0.orig/gtsam/navigation/PreintegrationBase.cpp
++++ gtsam-no-tbb-4.3.0/gtsam/navigation/PreintegrationBase.cpp
+@@ -26,6 +26,7 @@
+ 
+ #include <cassert>
+ #include <stdexcept>
++#include <string>
+ 
+ using namespace std;
+ 
+@@ -116,17 +117,36 @@ void PreintegrationBase::integrateMeasur
+ }
+ 
+ //------------------------------------------------------------------------------
+-void PreintegrationBase::integrateMeasurements(const Matrix& measuredAccs,
+-                                               const Matrix& measuredOmegas,
+-                                               const Matrix& dts) {
+-  assert(measuredAccs.rows() == 3 && measuredOmegas.rows() == 3 &&
+-         dts.rows() == 1);
+-  assert(dts.cols() >= 1);
+-  assert(measuredAccs.cols() == dts.cols());
+-  assert(measuredOmegas.cols() == dts.cols());
+-  size_t n = static_cast<size_t>(dts.cols());
+-  for (size_t j = 0; j < n; j++) {
+-    integrateMeasurement(measuredAccs.col(j), measuredOmegas.col(j), dts(0, j));
++void PreintegrationBase::integrateMeasurements(ConstMatrixView measuredAccs,
++                                               ConstMatrixView measuredOmegas,
++                                               ConstMatrixView dts) {
++  // Validate the whole batch first, so that a failed check integrates nothing.
++  const Eigen::Index count = measuredAccs.cols();
++  const bool timeStepsAreVector = dts.rows() == 1 || dts.cols() == 1;
++  if (measuredAccs.rows() != 3 || measuredOmegas.rows() != 3 ||
++      measuredOmegas.cols() != count || !timeStepsAreVector ||
++      dts.size() != count) {
++    const auto shape = [](const ConstMatrixView& matrix) {
++      return std::to_string(matrix.rows()) + " x " +
++             std::to_string(matrix.cols());
++    };
++    throw std::invalid_argument(
++        "PreintegrationBase::integrateMeasurements: expected 3 x n "
++        "accelerations, 3 x n angular velocities, and n time steps, got " +
++        shape(measuredAccs) + ", " + shape(measuredOmegas) + ", and " +
++        shape(dts));
++  }
++  // Same exception type as integrateMeasurement for dt <= 0; NaN and infinite
++  // time steps are rejected as well.
++  if (!dts.allFinite() || !(dts.array() > 0.0).all()) {
++    throw std::runtime_error(
++        "PreintegrationBase::integrateMeasurements: time steps must be "
++        "positive and finite");
++  }
++  // A dynamically strided view has no linear indexing, so use two indices.
++  for (Eigen::Index j = 0; j < count; ++j) {
++    const double dt = dts.rows() == 1 ? dts(0, j) : dts(j, 0);
++    integrateMeasurement(measuredAccs.col(j), measuredOmegas.col(j), dt);
+   }
+ }
+ 
+--- gtsam-no-tbb-4.3.0.orig/gtsam/navigation/PreintegrationBase.h
++++ gtsam-no-tbb-4.3.0/gtsam/navigation/PreintegrationBase.h
+@@ -169,9 +169,19 @@ class GTSAM_EXPORT PreintegrationBase {
+   virtual void integrateMeasurement(const Vector3& measuredAcc,
+       const Vector3& measuredOmega, const double dt);
+ 
+-  /// Add multiple measurements, in matrix columns
+-  void integrateMeasurements(const Matrix& measuredAccs,
+-                             const Matrix& measuredOmegas, const Matrix& dts);
++  /**
++   * Integrate a batch of measurements, one per column, with the same result as
++   * calling integrateMeasurement on each column in order: 3 x n accelerometer
++   * measurements, 3 x n gyroscope measurements, and n time steps as a 1 x n or
++   * n x 1 matrix. The batch is checked before anything is integrated: this
++   * throws std::invalid_argument if the shapes do not match, and
++   * std::runtime_error, the type integrateMeasurement throws for dt <= 0, if a
++   * time step is not positive and finite. An empty batch leaves the
++   * measurements unchanged.
++   */
++  void integrateMeasurements(ConstMatrixView measuredAccs,
++                             ConstMatrixView measuredOmegas,
++                             ConstMatrixView dts);
+ 
+   /// Given the estimate of the bias, return a NavState tangent vector
+   /// summarizing the preintegrated IMU measurements so far
 --- gtsam-no-tbb-4.3.0.orig/gtsam/navigation/PseudorangeFactor.cpp
 +++ gtsam-no-tbb-4.3.0/gtsam/navigation/PseudorangeFactor.cpp
 @@ -19,65 +19,183 @@
@@ -77266,6 +77383,58 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    }
   ],
   "metadata": {
+--- gtsam-no-tbb-4.3.0.orig/gtsam/navigation/doc/PreintegratedImuMeasurements.ipynb
++++ gtsam-no-tbb-4.3.0/gtsam/navigation/doc/PreintegratedImuMeasurements.ipynb
+@@ -67,6 +67,7 @@
+         "\n",
+         "- **Constructor**: `PreintegratedImuMeasurements(params, biasHat)`: Creates an instance, requiring shared `PreintegrationParams` and the initial bias estimate (`biasHat_`) used for integration.\n",
+         "- **`integrateMeasurement(measuredAcc, measuredOmega, dt)`**: Adds a single IMU measurement pair and time delta, updating the internal preintegrated state and covariance.\n",
++        "- **`integrateMeasurements(measuredAccs, measuredOmegas, dts)`**: Adds a batch of $n$ measurements in one call, one per column: $3 \\times n$ accelerometer and gyroscope measurements and $n$ time steps. The result is identical to calling `integrateMeasurement` on each column in order, but Python makes one call into C++ instead of one per sample. The batch is checked before anything is integrated.\n",
+         "- **`resetIntegration()`**: Resets the accumulated measurements and time to zero, keeping the `biasHat_`.\n",
+         "- **`resetIntegrationAndSetBias(newBiasHat)`**: Resets integration and updates the internal `biasHat_`.\n",
+         "- **Accessors**: `deltaTij()`, `deltaRij()`, `deltaPij()`, `deltaVij()`, `preintMeasCov()`, `biasHat()`. These return the accumulated values.\n",
+@@ -172,6 +173,41 @@
+       ]
+     },
+     {
++      "cell_type": "markdown",
++      "metadata": {},
++      "source": [
++        "### Integrating a Batch\n",
++        "\n",
++        "Logged IMU data usually arrives as arrays. `integrateMeasurements` takes the samples as columns, so an $n \\times 3$ array is passed transposed, and gives exactly the same result as the loop above:"
++      ]
++    },
++    {
++      "cell_type": "code",
++      "execution_count": 14,
++      "metadata": {},
++      "outputs": [
++        {
++          "name": "stdout",
++          "output_type": "stream",
++          "text": [
++            "Bitwise identical to the loop: True\n"
++          ]
++        }
++      ],
++      "source": [
++        "accelerations = np.tile(acc_meas, (num_measurements, 1))  # n x 3\n",
++        "angular_velocities = np.tile(gyro_meas, (num_measurements, 1))\n",
++        "time_steps = np.full(num_measurements, dt)\n",
++        "\n",
++        "batch_pim = PreintegratedImuMeasurements(params, bias_hat)\n",
++        "batch_pim.integrateMeasurements(accelerations.T, angular_velocities.T,\n",
++        "                                time_steps)\n",
++        "same = (np.array_equal(batch_pim.preintegrated(), pim.preintegrated())\n",
++        "        and np.array_equal(batch_pim.preintMeasCov(), pim.preintMeasCov()))\n",
++        "print(\"Bitwise identical to the loop:\", same)"
++      ]
++    },
++    {
+       "cell_type": "markdown",
+       "metadata": {},
+       "source": [
 --- gtsam-no-tbb-4.3.0.orig/gtsam/navigation/doc/PseudorangeFactor.ipynb
 +++ gtsam-no-tbb-4.3.0/gtsam/navigation/doc/PseudorangeFactor.ipynb
 @@ -6,11 +6,7 @@
@@ -77691,7 +77860,47 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}
 --- gtsam-no-tbb-4.3.0.orig/gtsam/navigation/navigation.i
 +++ gtsam-no-tbb-4.3.0/gtsam/navigation/navigation.i
-@@ -758,478 +758,6 @@ virtual class AttitudeFactor : gtsam::No
+@@ -243,6 +243,9 @@ class PreintegratedImuMeasurements {
+   void integrateMeasurement(
+       const gtsam::Vector3& measuredAcc,
+       const gtsam::Vector3& measuredOmega, double deltaT);
++  void integrateMeasurements(gtsam::ConstMatrixView measuredAccs,
++                             gtsam::ConstMatrixView measuredOmegas,
++                             gtsam::ConstMatrixView dts);
+   void resetIntegration();
+   void resetIntegrationAndSetBias(const gtsam::imuBias::ConstantBias& biasHat);
+ 
+@@ -291,6 +294,9 @@ class PreintegratedImuMeasurementsT {
+   void integrateMeasurement(
+       const gtsam::Vector3& measuredAcc,
+       const gtsam::Vector3& measuredOmega, double dt);
++  void integrateMeasurements(gtsam::ConstMatrixView measuredAccs,
++                             gtsam::ConstMatrixView measuredOmegas,
++                             gtsam::ConstMatrixView dts);
+   void resetIntegration();
+   void resetIntegrationAndSetBias(const gtsam::imuBias::ConstantBias& biasHat);
+ 
+@@ -521,6 +527,9 @@ class PreintegratedCombinedMeasurements
+   void integrateMeasurement(
+       const gtsam::Vector3& measuredAcc,
+       const gtsam::Vector3& measuredOmega, double deltaT);
++  void integrateMeasurements(gtsam::ConstMatrixView measuredAccs,
++                             gtsam::ConstMatrixView measuredOmegas,
++                             gtsam::ConstMatrixView dts);
+   void resetIntegration();
+   void resetIntegrationAndSetBias(const gtsam::imuBias::ConstantBias& biasHat);
+ 
+@@ -565,6 +574,9 @@ class PreintegratedCombinedMeasurementsT
+   void integrateMeasurement(
+       const gtsam::Vector3& measuredAcc,
+       const gtsam::Vector3& measuredOmega, double dt);
++  void integrateMeasurements(gtsam::ConstMatrixView measuredAccs,
++                             gtsam::ConstMatrixView measuredOmegas,
++                             gtsam::ConstMatrixView dts);
+   void resetIntegration();
+   void resetIntegrationAndSetBias(
+       const gtsam::imuBias::ConstantBias& biasHat);
+@@ -758,478 +770,6 @@ virtual class AttitudeFactor : gtsam::No
    void serialize() const;
  };
  
@@ -78170,7 +78379,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
  #include <gtsam/navigation/BarometricFactor.h>
  virtual class BarometricFactor : gtsam::NoiseModelFactor {
-@@ -1354,226 +882,44 @@ class ScenarioRunner {
+@@ -1354,226 +894,44 @@ class ScenarioRunner {
    gtsam::Matrix6 estimateNoiseCovariance(size_t N = 1000) const;
  };
  
@@ -78196,7 +78405,18 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -  void updateWithVector(const gtsam::Vector& prediction, const gtsam::Matrix& H,
 -                        const gtsam::Vector& z, const gtsam::Matrix& R, bool performReset = true);
 -};
--
++#include <gtsam/navigation/NhcFactor.h>
++virtual class NhcFactor : gtsam::NoiseModelFactor {
++  NhcFactor(gtsam::Key poseKey, gtsam::Key velocityKey,
++            const gtsam::Vector3& angularVelocity,
++            const gtsam::Vector3& leverArm,
++            const gtsam::noiseModel::Base* model);
++  NhcFactor(gtsam::Key poseKey, gtsam::Key velocityKey,
++            const gtsam::Vector3& angularVelocity,
++            const gtsam::Vector3& leverArm,
++            const gtsam::noiseModel::Base* model,
++            const gtsam::Rot3& mountRotation);
+ 
 -#include <gtsam/navigation/LieGroupEKF.h>
 -template <G = {gtsam::Rot3, gtsam::Pose2, gtsam::Pose3, gtsam::NavState, gtsam::Gal3}>
 -virtual class LieGroupEKF : gtsam::ManifoldEKF<G> {
@@ -78208,14 +78428,22 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -                          const gtsam::This::Jacobian& J_UX,
 -                          const gtsam::This::Covariance& Q);
 -};
--
++  // Standard Interface
++  gtsam::Vector evaluateError(const gtsam::Pose3& pose,
++                              const gtsam::Vector3& velocity) const;
++  const gtsam::Vector3& angularVelocity() const;
++  const gtsam::Vector3& leverArm() const;
++  const gtsam::Rot3& mountRotation() const;
+ 
 -#include <gtsam/navigation/LeftLinearEKF.h>
 -template <G = {gtsam::Rot3, gtsam::Pose2, gtsam::Pose3, gtsam::NavState, gtsam::Gal3}>
 -virtual class LeftLinearEKF : gtsam::LieGroupEKF<G> {
 -  // Constructors
 -  LeftLinearEKF(const G& X0, const gtsam::This::Covariance& P0);
--};
--
++  // enabling serialization functionality
++  void serialize() const;
+ };
+ 
 -#include <gtsam/navigation/InvariantEKF.h>
 -template <G = {gtsam::Rot3, gtsam::Pose2, gtsam::Pose3, gtsam::NavState, gtsam::Gal3}>
 -virtual class InvariantEKF : gtsam::LeftLinearEKF<G> {
@@ -78257,7 +78485,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -  // Constructors
 -  NavStateImuEKF(const gtsam::NavState& X0, const gtsam::Matrix9& P0,
 -                 const gtsam::PreintegrationParams* params);
--
++virtual class NhcFactorCalib : gtsam::NoiseModelFactor {
++  NhcFactorCalib(gtsam::Key poseKey, gtsam::Key velocityKey,
++                 gtsam::Key mountRotationKey,
++                 const gtsam::Vector3& angularVelocity,
++                 const gtsam::Vector3& leverArm,
++                 const gtsam::noiseModel::Base* model);
+ 
 -  // Accessors
 -  const gtsam::Matrix9& processNoise() const;
 -  const gtsam::Vector3& gravity() const;
@@ -78276,7 +78510,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -  void predict(const gtsam::Vector3& omega_b,
 -               const gtsam::Vector3& f_b, double dt);
 -};
--
++  // Standard Interface
++  gtsam::Vector evaluateError(const gtsam::Pose3& pose,
++                              const gtsam::Vector3& velocity,
++                              const gtsam::Rot3& mountRotation) const;
++  const gtsam::Vector3& angularVelocity() const;
++  const gtsam::Vector3& leverArm() const;
+ 
 -#include <gtsam/navigation/Gal3ImuEKF.h>
 -class Gal3ImuEKF : gtsam::InvariantEKF<gtsam::Gal3> {
 -  enum Mode { NO_TIME, TRACK_TIME_NO_COVARIANCE, TRACK_TIME_WITH_COVARIANCE };
@@ -78395,43 +78635,6 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -      const gtsam::LeggedEstimatorParams& params, double lagSeconds,
 -      const std::vector<std::string>& footNames);
 -  size_t numFeet() const;
-+#include <gtsam/navigation/NhcFactor.h>
-+virtual class NhcFactor : gtsam::NoiseModelFactor {
-+  NhcFactor(gtsam::Key poseKey, gtsam::Key velocityKey,
-+            const gtsam::Vector3& angularVelocity,
-+            const gtsam::Vector3& leverArm,
-+            const gtsam::noiseModel::Base* model);
-+  NhcFactor(gtsam::Key poseKey, gtsam::Key velocityKey,
-+            const gtsam::Vector3& angularVelocity,
-+            const gtsam::Vector3& leverArm,
-+            const gtsam::noiseModel::Base* model,
-+            const gtsam::Rot3& mountRotation);
-+
-+  // Standard Interface
-+  gtsam::Vector evaluateError(const gtsam::Pose3& pose,
-+                              const gtsam::Vector3& velocity) const;
-+  const gtsam::Vector3& angularVelocity() const;
-+  const gtsam::Vector3& leverArm() const;
-+  const gtsam::Rot3& mountRotation() const;
-+
-+  // enabling serialization functionality
-+  void serialize() const;
-+};
-+
-+virtual class NhcFactorCalib : gtsam::NoiseModelFactor {
-+  NhcFactorCalib(gtsam::Key poseKey, gtsam::Key velocityKey,
-+                 gtsam::Key mountRotationKey,
-+                 const gtsam::Vector3& angularVelocity,
-+                 const gtsam::Vector3& leverArm,
-+                 const gtsam::noiseModel::Base* model);
-+
-+  // Standard Interface
-+  gtsam::Vector evaluateError(const gtsam::Pose3& pose,
-+                              const gtsam::Vector3& velocity,
-+                              const gtsam::Rot3& mountRotation) const;
-+  const gtsam::Vector3& angularVelocity() const;
-+  const gtsam::Vector3& leverArm() const;
-+
 +  // enabling serialization functionality
 +  void serialize() const;
  };
@@ -81105,6 +81308,114 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  int main() {
    TestResult tr;
    return TestRegistry::runAllTests(tr);
+--- gtsam-no-tbb-4.3.0.orig/gtsam/navigation/tests/testImuFactor.cpp
++++ gtsam-no-tbb-4.3.0/gtsam/navigation/tests/testImuFactor.cpp
+@@ -35,6 +35,8 @@
+ #include <gtsam/nonlinear/Values.h>
+ #include <gtsam/nonlinear/factorTesting.h>
+ 
++#include <cmath>
++#include <limits>
+ #include <list>
+ 
+ #include "imuFactorTesting.h"
+@@ -480,6 +482,96 @@ TEST_PIM(ImuFactor, MultipleMeasurements
+ }
+ 
+ /* ************************************************************************* */
++// Time steps may also be given as a column, strided views of the measurements
++// give the same result, and an empty batch does nothing.
++TEST_PIM(ImuFactor, MultipleMeasurementsAcceptColumnTimeStepsAndEmptyBatch) {
++  using namespace common;
++
++  Matrix32 acc, gyro;
++  acc << measuredAcc, measuredAcc;
++  gyro << measuredOmega, measuredOmega;
++  PIM expected(testing::Params(), kZeroBiasHat);
++  expected.integrateMeasurements(acc, gyro, Matrix12{{deltaT, deltaT}});
++  PIM actual(testing::Params(), kZeroBiasHat);
++  actual.integrateMeasurements(acc, gyro, Matrix21{{deltaT}, {deltaT}});
++  EXPECT(assert_equal(expected, actual));
++
++  // Samples stored as rows are passed as transposed, strided views.
++  const Matrix23 accRows = acc.transpose(), gyroRows = gyro.transpose();
++  PIM strided(testing::Params(), kZeroBiasHat);
++  strided.integrateMeasurements(accRows.transpose(), gyroRows.transpose(),
++                                Matrix21{{deltaT}, {deltaT}});
++  EXPECT(assert_equal(expected, strided));
++
++  actual.integrateMeasurements(Matrix(3, 0), Matrix(3, 0), Matrix(1, 0));
++  EXPECT(assert_equal(expected, actual));
++}
++
++/* ************************************************************************* */
++// Malformed batches throw before integrating any of their columns: wrong
++// shapes with std::invalid_argument, and time steps that are not positive and
++// finite with std::runtime_error, like integrateMeasurement for dt <= 0.
++TEST_PIM(ImuFactor, MultipleMeasurementsRejectInvalidBatches) {
++  using namespace common;
++
++  Matrix32 acc, gyro;
++  acc << measuredAcc, measuredAcc;
++  gyro << measuredOmega, measuredOmega;
++  const Matrix12 dts{{deltaT, deltaT}};
++  const double infinity = std::numeric_limits<double>::infinity();
++  PIM pim(testing::Params(), kZeroBiasHat);
++
++  // Each call violates exactly one requirement.
++  CHECK_EXCEPTION(pim.integrateMeasurements(acc, gyro, Matrix12{{deltaT, 0.0}}),
++                  std::runtime_error);
++  CHECK_EXCEPTION(
++      pim.integrateMeasurements(acc, gyro, Matrix12{{deltaT, std::nan("")}}),
++      std::runtime_error);
++  CHECK_EXCEPTION(
++      pim.integrateMeasurements(acc, gyro, Matrix12{{deltaT, infinity}}),
++      std::runtime_error);
++  // Four time steps for four samples, so only the vector shape is wrong.
++  CHECK_EXCEPTION(pim.integrateMeasurements(Matrix34::Zero(), Matrix34::Zero(),
++                                            Matrix22::Constant(deltaT)),
++                  std::invalid_argument);
++  CHECK_EXCEPTION(
++      pim.integrateMeasurements(acc, gyro, Matrix13::Constant(deltaT)),
++      std::invalid_argument);
++  CHECK_EXCEPTION(pim.integrateMeasurements(Matrix42::Zero(), gyro, dts),
++                  std::invalid_argument);
++  CHECK_EXCEPTION(pim.integrateMeasurements(acc, Matrix42::Zero(), dts),
++                  std::invalid_argument);
++  CHECK_EXCEPTION(pim.integrateMeasurements(Matrix3::Zero(), gyro, dts),
++                  std::invalid_argument);
++  CHECK_EXCEPTION(pim.integrateMeasurements(acc, Matrix3::Zero(), dts),
++                  std::invalid_argument);
++  EXPECT_DOUBLES_EQUAL(0.0, pim.deltaTij(), 0.0);
++}
++
++/* ************************************************************************* */
++// An infinite time step after a valid one is rejected before the batch is
++// integrated, so an estimate that already holds measurements is unchanged.
++TEST_PIM(ImuFactor, MultipleMeasurementsRejectInfiniteTimeStep) {
++  using namespace common;
++
++  Matrix32 acc, gyro;
++  acc << measuredAcc, measuredAcc;
++  gyro << measuredOmega, measuredOmega;
++  PIM pim(testing::Params(), kZeroBiasHat);
++  pim.integrateMeasurements(acc, gyro, Matrix12{{deltaT, deltaT}});
++  const PIM expected = pim;
++
++  const double infinity = std::numeric_limits<double>::infinity();
++  CHECK_EXCEPTION(
++      pim.integrateMeasurements(acc, gyro, Matrix12{{deltaT, infinity}}),
++      std::runtime_error);
++  CHECK_EXCEPTION(
++      pim.integrateMeasurements(acc, gyro, Matrix21{{deltaT}, {-infinity}}),
++      std::runtime_error);
++  EXPECT(assert_equal(expected, pim));
++}
++
++/* ************************************************************************* */
+ // Checks the factor residual and Jacobians at predicted and perturbed states.
+ TEST_PIM(ImuFactor, ErrorAndJacobians) {
+   using namespace common;
 --- gtsam-no-tbb-4.3.0.orig/gtsam/navigation/tests/testInvariantEKF.cpp
 +++ gtsam-no-tbb-4.3.0/gtsam/navigation/tests/testInvariantEKF.cpp
 @@ -32,6 +32,7 @@ Vector2 h_gps(const Pose2& X, OptionalJa
@@ -82318,6 +82629,281 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    /** Augment the list of factors with a set of new factors */
    void insertFactors(const NonlinearFactorGraph& newFactors);
  
+--- /dev/null
++++ gtsam-no-tbb-4.3.0/gtsam/nonlinear/BatchedGradients.cpp
+@@ -0,0 +1,201 @@
++/* GTSAM Copyright 2026, Georgia Tech Research Corporation. See LICENSE. */
++#include <gtsam/nonlinear/BatchedGradients.h>
++#include <gtsam/nonlinear/internal/BatchGraphTopology.h>
++
++#include <stdexcept>
++#include <string>
++
++namespace gtsam {
++namespace {
++
++// Save only declared metadata. The reference graph owns the ordered key lists
++// throughout construction. No factors are evaluated to establish compatibility.
++std::vector<internal::BatchFactorShape> referenceShape(
++    const NonlinearFactorGraph& graph, const KeyInfo& columns) {
++  std::vector<internal::BatchFactorShape> shape;
++  shape.reserve(graph.size());
++  std::vector<size_t> lastSlot(columns.size(), graph.size());
++  std::vector<bool> covered(columns.size(), false);
++  for (size_t slot = 0; slot < graph.size(); ++slot) {
++    const auto& factor = graph[slot];
++    if (!factor) {
++      shape.push_back({});
++      continue;
++    }
++    const size_t rows = internal::batchResidualDimension(*factor, slot);
++    shape.push_back({true, factor->size(), rows, factor->sendable()});
++    for (Key key : factor->keys()) {
++      const auto entry = columns.find(key);
++      if (entry == columns.end()) {
++        throw std::invalid_argument("factor[" + std::to_string(slot) +
++                                    "]: missing key " +
++                                    DefaultKeyFormatter(key));
++      }
++      if (!entry->second.dim) {
++        throw std::invalid_argument("key " + DefaultKeyFormatter(key) +
++                                    " has zero tangent dimension");
++      }
++      const size_t column = entry->second.index;
++      if (lastSlot[column] == slot) {
++        throw std::invalid_argument("factor[" + std::to_string(slot) +
++                                    "]: repeated key " +
++                                    DefaultKeyFormatter(key));
++      }
++      lastSlot[column] = slot;
++      if (rows) covered[column] = true;
++    }
++  }
++  for (const auto& [key, entry] : columns) {
++    if (!covered[entry.index]) {
++      throw std::invalid_argument("uncovered key " + DefaultKeyFormatter(key));
++    }
++  }
++  return shape;
++}
++
++template <typename Input, typename Query>
++auto queryEach(const std::vector<Gradients>& gradients,
++               const std::vector<Input>& inputs, Query query) {
++  if (inputs.size() != gradients.size()) {
++    throw std::invalid_argument(
++        "BatchedGradients requires one input per graph");
++  }
++  std::vector<decltype(query(size_t{0}, gradients.front(), inputs.front()))>
++      results;
++  results.reserve(inputs.size());
++  for (size_t i = 0; i < inputs.size(); ++i) {
++    results.push_back(query(i, gradients[i], inputs[i]));
++  }
++  return results;
++}
++
++void checkParameterDimension(const std::optional<Vector>& contribution,
++                             size_t batch, const ParameterTag& tag,
++                             size_t request,
++                             std::optional<DenseIndex>& dimension) {
++  if (!contribution) return;
++  if (dimension && contribution->size() != *dimension) {
++    throw std::invalid_argument(
++        "batch[" + std::to_string(batch) + "]: parameter[" +
++        std::to_string(request) + "] ('" + tag.name() +
++        "'): expected dimension " + std::to_string(*dimension) + ", got " +
++        std::to_string(contribution->size()));
++  }
++  dimension = contribution->size();
++}
++
++}  // namespace
++
++BatchedGradients::BatchedGradients(
++    const std::vector<NonlinearFactorGraph>& graphs,
++    const std::vector<Values>& solutions,
++    Gradients::Factorization factorization) {
++  if (graphs.size() != solutions.size()) {
++    throw std::invalid_argument(
++        "BatchedGradients requires one solution per graph");
++  }
++  if (graphs.empty()) return;
++  const auto& reference = graphs.front();
++  const KeyInfo columns(solutions.front().dims());
++  std::vector<internal::BatchFactorShape> shape;
++  for (size_t i = 0; i < graphs.size(); ++i) {
++    try {
++      if (i == 0) {
++        shape = referenceShape(reference, columns);
++      } else {
++        internal::validateBatchValues(columns, solutions[i]);
++        internal::validateBatchFactorCount(shape.size(), graphs[i].size());
++        for (size_t slot = 0; slot < shape.size(); ++slot) {
++          internal::validateBatchFactor(
++              slot, graphs[i][slot].get(), shape[slot],
++              [&](size_t k) { return reference[slot]->keys()[k]; });
++        }
++      }
++    } catch (const std::invalid_argument& e) {
++      throw std::invalid_argument("batch[" + std::to_string(i) +
++                                  "]: " + e.what());
++    }
++  }
++  gradients_.reserve(graphs.size());
++  for (size_t i = 0; i < graphs.size(); ++i) {
++    try {
++      gradients_.push_back(Gradients(graphs[i], solutions[i], factorization,
++                                     std::nullopt, &shape));
++    } catch (const std::invalid_argument& e) {
++      throw std::invalid_argument("batch[" + std::to_string(i) +
++                                  "]: " + e.what());
++    }
++  }
++}
++
++std::vector<VectorValues> BatchedGradients::adjoint(
++    const std::vector<VectorValues>& seeds) const {
++  return queryEach(
++      gradients_, seeds,
++      [](size_t, const auto& g, const auto& seed) { return g.adjoint(seed); });
++}
++
++std::vector<Errors> BatchedGradients::pullback(
++    const std::vector<VectorValues>& seeds) const {
++  return queryEach(
++      gradients_, seeds,
++      [](size_t, const auto& g, const auto& seed) { return g.pullback(seed); });
++}
++
++std::vector<VectorValues> BatchedGradients::pushforward(
++    const std::vector<Errors>& directions) const {
++  return queryEach(gradients_, directions,
++                   [](size_t, const auto& g, const auto& direction) {
++                     return g.pushforward(direction);
++                   });
++}
++
++std::vector<std::optional<Vector>> BatchedGradients::parameterGradient(
++    const std::vector<VectorValues>& seeds,
++    const ParameterTag& parameter) const {
++  std::optional<DenseIndex> dimension;
++  return queryEach(
++      gradients_, seeds, [&](size_t i, const auto& g, const auto& seed) {
++        auto contribution = g.parameterGradient(seed, parameter);
++        checkParameterDimension(contribution, i, parameter, 0, dimension);
++        return contribution;
++      });
++}
++
++std::vector<std::optional<Vector>> BatchedGradients::noiseGradient(
++    const std::vector<VectorValues>& seeds,
++    const SharedNoiseModel& model) const {
++  return queryEach(gradients_, seeds,
++                   [&](size_t, const auto& g, const auto& seed) {
++                     return g.noiseGradient(seed, model);
++                   });
++}
++
++std::vector<BatchGradientContributions> BatchedGradients::backward(
++    const std::vector<VectorValues>& seeds,
++    const std::vector<ParameterTag>& parameterTags,
++    const std::vector<SharedNoiseModel>& noiseModels) const {
++  std::vector<std::optional<DenseIndex>> dimensions(parameterTags.size());
++  return queryEach(
++      gradients_, seeds,
++      [&](size_t i, const Gradients& g, const VectorValues& seed) {
++        const Errors residualCotangents = g.pullback(seed);
++        BatchGradientContributions result;
++        result.parameters.reserve(parameterTags.size());
++        result.noise.reserve(noiseModels.size());
++        for (size_t j = 0; j < parameterTags.size(); ++j) {
++          const auto& tag = parameterTags[j];
++          result.parameters.push_back(
++              g.accumulateParameter(residualCotangents, tag));
++          checkParameterDimension(result.parameters.back(), i, tag, j,
++                                  dimensions[j]);
++        }
++        for (const auto& model : noiseModels) {
++          result.noise.push_back(g.accumulateNoise(
++              residualCotangents, Gradients::diagonalParameter(model)));
++        }
++        return result;
++      });
++}
++
++}  // namespace gtsam
+--- /dev/null
++++ gtsam-no-tbb-4.3.0/gtsam/nonlinear/BatchedGradients.h
+@@ -0,0 +1,68 @@
++/* GTSAM Copyright 2026, Georgia Tech Research Corporation. See LICENSE. */
++#pragma once
++
++#include <gtsam/nonlinear/Gradients.h>
++
++#include <vector>
++
++namespace gtsam {
++
++/// Contributions from one graph in the same order as the requested tags and
++/// models.
++struct BatchGradientContributions {
++  std::vector<std::optional<Vector>> parameters;
++  std::vector<std::optional<Vector>> noise;
++};
++
++/**
++ * Differentiate independent instances of one nonlinear graph topology.
++ * Solutions use the same keys and tangent dimensions and cover the graph's
++ * variable keys. At each factor slot the graphs agree on presence, ordered
++ * keys, declared residual dimension (factor.dim()) and sendability.
++ * Measurements, noise parameters, activity at the solution and loss seeds can
++ * differ.
++ *
++ * Construction checks the whole batch before residual linearization. A topology
++ * mismatch throws std::invalid_argument with the input index. Each graph is
++ * then linearized at its own solution and retains its own undamped Gaussian
++ * Bayes tree. Input lifetimes, residual coordinates and the Gauss-Newton
++ * differentiation model follow Gradients. Queries run factor callbacks on the
++ * caller's thread and return one result per graph. Contributions to a requested
++ * parameter tag must have the same dimension in every graph that supplies one.
++ */
++class GTSAM_EXPORT BatchedGradients {
++ public:
++  /// Build one undamped Bayes tree per graph using the selected elimination.
++  BatchedGradients(
++      const std::vector<NonlinearFactorGraph>& graphs,
++      const std::vector<Values>& solutions,
++      Gradients::Factorization factorization = Gradients::CHOLESKY);
++
++  /// Solve for the state adjoint for each graph.
++  std::vector<VectorValues> adjoint(
++      const std::vector<VectorValues>& seeds) const;
++  /// Return whitened residual cotangents in original factor slots for each
++  /// graph.
++  std::vector<Errors> pullback(const std::vector<VectorValues>& seeds) const;
++  /// Apply each graph's forward derivative to its residual directions.
++  std::vector<VectorValues> pushforward(
++      const std::vector<Errors>& directions) const;
++  /// Accumulate each graph's contribution to the requested parameter.
++  std::vector<std::optional<Vector>> parameterGradient(
++      const std::vector<VectorValues>& seeds,
++      const ParameterTag& parameter) const;
++  /// Accumulate each graph's contribution to the sigmas of this model instance.
++  std::vector<std::optional<Vector>> noiseGradient(
++      const std::vector<VectorValues>& seeds,
++      const SharedNoiseModel& model) const;
++  /// Share one pullback per graph across every parameter tag and noise model.
++  std::vector<BatchGradientContributions> backward(
++      const std::vector<VectorValues>& seeds,
++      const std::vector<ParameterTag>& parameterTags,
++      const std::vector<SharedNoiseModel>& noiseModels) const;
++
++ private:
++  std::vector<Gradients> gradients_;
++};
++
++}  // namespace gtsam
 --- gtsam-no-tbb-4.3.0.orig/gtsam/nonlinear/CustomFactor.cpp
 +++ gtsam-no-tbb-4.3.0/gtsam/nonlinear/CustomFactor.cpp
 @@ -28,8 +28,9 @@ Vector CustomFactor::unwhitenedError(con
@@ -82541,7 +83127,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    /** Find all of the keys associated with timestamps before the provided time */
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam/nonlinear/Gradients.cpp
-@@ -0,0 +1,369 @@
+@@ -0,0 +1,398 @@
 +/* ----------------------------------------------------------------------------
 + * GTSAM Copyright 2010-2026, Georgia Tech Research Corporation,
 + * Atlanta, Georgia 30332-0415
@@ -82549,12 +83135,12 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 + * See LICENSE for the license information
 + * -------------------------------------------------------------------------- */
 +
-+#include <gtsam/nonlinear/Gradients.h>
-+
 +#include <gtsam/linear/GaussianBayesTree.h>
 +#include <gtsam/linear/JacobianFactor.h>
 +#include <gtsam/linear/linearExceptions.h>
++#include <gtsam/nonlinear/Gradients.h>
 +#include <gtsam/nonlinear/NonlinearFactorGraph.h>
++#include <gtsam/nonlinear/internal/BatchGraphTopology.h>
 +
 +#include <iostream>
 +#include <optional>
@@ -82593,13 +83179,18 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}
 +
 +JacobianFactor::shared_ptr linearizeFactorResidual(
-+    const NonlinearFactor& factor, const Values& solution, size_t index) {
++    const NonlinearFactor& factor, const Values& solution, size_t index,
++    std::optional<size_t> declaredRows) {
 +  const auto* residualFactor = dynamic_cast<const NoiseModelFactor*>(&factor);
 +  if (!residualFactor)
 +    throw factorError(
 +        index, "requires factor residual Jacobians from a NoiseModelFactor");
 +  std::vector<Matrix> blocks(factor.size());
 +  const Vector residual = residualFactor->unwhitenedError(solution, blocks);
++  if (declaredRows && static_cast<size_t>(residual.size()) != *declaredRows) {
++    throw factorError(index,
++                      "residual row count differs from the declared dimension");
++  }
 +  if (blocks.size() != factor.size())
 +    throw factorError(index, "factor residual Jacobian block count mismatch");
 +  if (!residual.allFinite())
@@ -82623,16 +83214,21 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  return std::make_shared<JacobianFactor>(terms, Vector::Zero(residual.size()));
 +}
 +
-+GaussianFactorGraph linearizeFactorResiduals(const NonlinearFactorGraph& graph,
-+                                           const Values& solution) {
++GaussianFactorGraph linearizeFactorResiduals(
++    const NonlinearFactorGraph& graph, const Values& solution,
++    const std::vector<internal::BatchFactorShape>* batchShape) {
 +  GaussianFactorGraph result;
 +  result.reserve(graph.size());
 +  // Zero-row factors preserve empty slots for native graph products.
 +  for (size_t index = 0; index < graph.size(); ++index) {
 +    const auto& factor = graph[index];
-+    result.push_back(factor && factor->active(solution)
-+                         ? linearizeFactorResidual(*factor, solution, index)
-+                         : std::make_shared<JacobianFactor>(Vector{}));
++    result.push_back(
++        factor && factor->active(solution)
++            ? linearizeFactorResidual(
++                  *factor, solution, index,
++                  batchShape ? std::optional<size_t>((*batchShape)[index].rows)
++                             : std::nullopt)
++            : std::make_shared<JacobianFactor>(Vector{}));
 +  }
 +  return result;
 +}
@@ -82731,17 +83327,19 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}
 +
 +Gradients::Gradients(const NonlinearFactorGraph& graph, const Values& solution,
-+                    Factorization factorization)
-+    : Gradients(linearizeFactorResiduals(graph, solution), factorization,
-+                std::nullopt) {
-+  nonlinearGraph_ = graph;
-+  solution_ = solution;
-+}
++                     Factorization factorization)
++    : Gradients(graph, solution, factorization, std::nullopt, nullptr) {}
 +
 +Gradients::Gradients(const NonlinearFactorGraph& graph, const Values& solution,
-+                    const Ordering& ordering, Factorization factorization)
-+    : Gradients(linearizeFactorResiduals(graph, solution), factorization,
-+                ordering) {
++                     const Ordering& ordering, Factorization factorization)
++    : Gradients(graph, solution, factorization, ordering, nullptr) {}
++
++Gradients::Gradients(const NonlinearFactorGraph& graph, const Values& solution,
++                     Factorization factorization,
++                     const std::optional<Ordering>& ordering,
++                     const std::vector<internal::BatchFactorShape>* batchShape)
++    : Gradients(linearizeFactorResiduals(graph, solution, batchShape),
++                factorization, ordering) {
 +  nonlinearGraph_ = graph;
 +  solution_ = solution;
 +}
@@ -82807,7 +83405,11 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  if (!solution_)
 +    throw std::logic_error(
 +        "Gradients::parameterGradient requires a nonlinear graph and solution");
-+  const Errors whitenedCotangents = pullback(stateCotangents);
++  return accumulateParameter(pullback(stateCotangents), parameter);
++}
++
++std::optional<Vector> Gradients::accumulateParameter(
++    const Errors& whitenedCotangents, const ParameterTag& parameter) const {
 +  auto cotangent = whitenedCotangents.begin();
 +  std::optional<Vector> result;
 +  for (size_t index = 0; index < nonlinearGraph_.size(); ++index, ++cotangent) {
@@ -82851,23 +83453,36 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  if (!solution_)
 +    throw std::logic_error(
 +        "Gradients::noiseGradient requires a nonlinear graph and solution");
-+  const auto diagonal = std::dynamic_pointer_cast<noiseModel::Diagonal>(model);
++  const auto& diagonal = diagonalParameter(model);
++  return accumulateNoise(pullback(stateCotangents), diagonal);
++}
++
++const noiseModel::Diagonal& Gradients::diagonalParameter(
++    const SharedNoiseModel& model) {
++  const auto* diagonal = dynamic_cast<const noiseModel::Diagonal*>(model.get());
 +  if (!diagonal || model->isUnit() || model->isConstrained())
 +    throw std::invalid_argument(
 +        "Gradients::noiseGradient supports Diagonal and Isotropic models only");
-+  const bool isotropic =
-+      static_cast<bool>(std::dynamic_pointer_cast<noiseModel::Isotropic>(model));
++  return *diagonal;
++}
 +
-+  const Errors whitenedCotangents = pullback(stateCotangents);
-+  const Vector& precisions = diagonal->precisions();
++std::optional<Vector> Gradients::accumulateNoise(
++    const Errors& whitenedCotangents, const noiseModel::Diagonal& model) const {
++  const bool isotropic =
++      dynamic_cast<const noiseModel::Isotropic*>(&model) != nullptr;
++  const Vector& precisions = model.precisions();
 +  std::optional<Vector> result;
 +  auto cotangent = whitenedCotangents.begin();
 +  for (size_t index = 0; index < nonlinearGraph_.size(); ++index, ++cotangent) {
 +    const auto& factor = nonlinearGraph_[index];
 +    if (!factor || !factor->active(*solution_)) continue;
 +    const auto& noiseFactor = static_cast<const NoiseModelFactor&>(*factor);
-+    if (noiseFactor.noiseModel().get() != model.get()) continue;
++    if (noiseFactor.noiseModel().get() != &model) continue;
 +    const Vector residual = noiseFactor.unwhitenedError(*solution_);
++    if (residual.size() != cotangent->size() ||
++        residual.size() != precisions.size()) {
++      throw factorError(index, "noise gradient residual dimension mismatch");
++    }
 +    Vector contribution =
 +        -2.0 * cotangent->array() * residual.array() * precisions.array();
 +    if (isotropic) contribution = Vector1(contribution.sum());
@@ -82913,7 +83528,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}  // namespace gtsam
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam/nonlinear/Gradients.h
-@@ -0,0 +1,236 @@
+@@ -0,0 +1,258 @@
 +/* ----------------------------------------------------------------------------
 + * GTSAM Copyright 2010-2026, Georgia Tech Research Corporation,
 + * Atlanta, Georgia 30332-0415
@@ -82943,6 +83558,9 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +namespace gtsam {
 +
 +class GaussianBayesTree;
++namespace internal {
++struct BatchFactorShape;
++}
 +
 +/**
 + * A class to help differentiate through GTSAM, for example to learn parameters
@@ -83131,11 +83749,30 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  Errors pullback(const VectorValues& stateCotangents) const;
 +
 + private:
++  friend class BatchedGradients;
++  /// Accumulate a tag's factor VJPs from an already computed pullback.
++  std::optional<Vector> accumulateParameter(
++      const Errors& whitenedCotangents, const ParameterTag& parameter) const;
++  /// Validate a noise parameter and return its differentiable diagonal model.
++  static const noiseModel::Diagonal& diagonalParameter(
++      const SharedNoiseModel& model);
++  /// Accumulate sigma derivatives from an already computed pullback.
++  std::optional<Vector> accumulateNoise(
++      const Errors& whitenedCotangents,
++      const noiseModel::Diagonal& model) const;
++
 +  GaussianFactorGraph graph_;
 +  VectorValues::Dims dimensions_;
 +  std::shared_ptr<const GaussianBayesTree> bayesTree_;
 +  NonlinearFactorGraph nonlinearGraph_;
 +  std::optional<Values> solution_;
++
++  /// Construct from explicit nonlinear residuals, optionally checking declared
++  /// row counts.
++  Gradients(const NonlinearFactorGraph& graph, const Values& solution,
++            Factorization factorization,
++            const std::optional<Ordering>& ordering,
++            const std::vector<internal::BatchFactorShape>* batchShape);
 +
 +  /** Retain owned whitened Jacobian factors and eliminate them once. */
 +  Gradients(GaussianFactorGraph&& graph, Factorization factorization,
@@ -83712,6 +84349,21 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  #include <gtsam/nonlinear/NonlinearFactorGraph.h>
  
  namespace gtsam {
+--- gtsam-no-tbb-4.3.0.orig/gtsam/nonlinear/LinearContainerFactor.cpp
++++ gtsam-no-tbb-4.3.0/gtsam/nonlinear/LinearContainerFactor.cpp
+@@ -94,10 +94,8 @@ double LinearContainerFactor::error(cons
+ 
+ /* ************************************************************************* */
+ size_t LinearContainerFactor::dim() const {
+-  if (isJacobian())
+-    return toJacobian()->get_model()->dim();
+-  else
+-    return 1; // Hessians don't have true dimension
++  if (const auto jacobian = toJacobian()) return jacobian->rows();
++  return 1;  // Hessians don't have true dimension
+ }
+ 
+ /* ************************************************************************* */
 --- gtsam-no-tbb-4.3.0.orig/gtsam/nonlinear/NonlinearFactor.cpp
 +++ gtsam-no-tbb-4.3.0/gtsam/nonlinear/NonlinearFactor.cpp
 @@ -35,8 +35,9 @@ double NonlinearFactor::error(const Hybr
@@ -88827,7 +89479,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
     * Per outer linearization: rebuild the undamped Gram blocks from the
 --- gtsam-no-tbb-4.3.0.orig/gtsam/nonlinear/cuda/internal/SparseJacobianPlan.cpp
 +++ gtsam-no-tbb-4.3.0/gtsam/nonlinear/cuda/internal/SparseJacobianPlan.cpp
-@@ -13,6 +13,7 @@
+@@ -13,12 +13,14 @@
   * @file    SparseJacobianPlan.cpp
   * @brief   Symbolic plan mapping a factor graph onto a fixed sparse Jacobian
   * @author  Ruogu Li
@@ -88835,7 +89487,14 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
   * @date    Jul 14, 2026
   */
  
-@@ -121,7 +122,7 @@ void appendColumns(Fnv1a64* hash, const
+ #include <gtsam/base/types.h>
+ #include <gtsam/linear/cuda/internal/BlockOrdering.h>
+ #include <gtsam/nonlinear/cuda/internal/SparseJacobianPlan.h>
++#include <gtsam/nonlinear/internal/BatchGraphTopology.h>
+ 
+ #ifdef GTSAM_USE_TBB
+ #include <tbb/blocked_range.h>
+@@ -121,7 +123,7 @@ void appendColumns(Fnv1a64* hash, const
  uint64_t computeStoredFingerprint(
      const KeyInfo& columnInfo,
      const std::vector<SparseJacobianFactorWritePlan>& factors,
@@ -88844,7 +89503,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    Fnv1a64 hash;
    appendColumns(&hash, columnInfo);
    hash.appendSize(factors.size());
-@@ -140,34 +141,6 @@ uint64_t computeStoredFingerprint(
+@@ -140,34 +142,6 @@ uint64_t computeStoredFingerprint(
    return hash.value();
  }
  
@@ -88879,7 +89538,18 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  bool sameKeyInfo(const KeyInfo& expected, const KeyInfo& actual) {
    if (expected.size() != actual.size()) {
      return false;
-@@ -407,65 +380,76 @@ uint64_t SparseJacobianPlan::structuralF
+@@ -213,7 +187,9 @@ SparseJacobianPlan::SparseJacobianPlan(
+     if (isNull) return;
+ 
+     SparseJacobianFactorWritePlan& factorPlan = factors_[index];
+-    factorPlan.rowCount = checkedSizeToInt(factor->dim(), "factor row count");
++    factorPlan.rowCount = checkedSizeToInt(
++        gtsam::internal::batchResidualDimension(*factor, index),
++        "factor row count");
+     factorPlan.sendable = factor->sendable();
+ 
+     const KeyVector& keys = factor->keys();
+@@ -407,65 +383,33 @@ uint64_t SparseJacobianPlan::structuralF
    return structuralFingerprint_;
  }
  
@@ -88922,39 +89592,14 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -      }
 +void SparseJacobianPlan::validateFactorLayout(
 +    const NonlinearFactorGraph& graph) const {
-+  if (graph.size() != factors_.size())
-+    throw std::invalid_argument("expected " + std::to_string(factors_.size()) +
-+                                " factor slots, got " +
-+                                std::to_string(graph.size()));
++  gtsam::internal::validateBatchFactorCount(factors_.size(), graph.size());
 +  for (size_t i = 0; i < graph.size(); ++i) {
-+    const auto& factor = graph[i];
-+    const auto& expected = factors_[i];
-+    auto mismatch = [i](const std::string& detail) {
-+      throw std::invalid_argument("factor[" + std::to_string(i) +
-+                                  "]: " + detail);
-+    };
-+    const bool isNull = !factor;
-+    if (isNull != static_cast<bool>(factorIsNull_[i]))
-+      mismatch(factor ? "expected empty slot, got a factor"
-+                      : "expected a factor, got empty slot");
-+    if (!factor) continue;
-+    const auto& keys = factor->keys();
-+    if (keys.size() != expected.blocks.size())
-+      mismatch("expected " + std::to_string(expected.blocks.size()) +
-+               " keys, got " + std::to_string(keys.size()));
-+    for (size_t j = 0; j < keys.size(); ++j)
-+      if (keys[j] != expected.blocks[j].key)
-+        mismatch("key[" + std::to_string(j) + "]: expected " +
-+                 DefaultKeyFormatter(expected.blocks[j].key) + ", got " +
-+                 DefaultKeyFormatter(keys[j]));
-+    const size_t rows = factor->dim();
-+    if (rows != static_cast<size_t>(expected.rowCount))
-+      mismatch("expected " + std::to_string(expected.rowCount) +
-+               " residual rows, got " + std::to_string(rows));
-+    if (factor->sendable() != expected.sendable)
-+      mismatch(expected.sendable
-+                   ? "expected sendable factor, got caller-thread factor"
-+                   : "expected caller-thread factor, got sendable factor");
++    const auto& plan = factors_[i];
++    gtsam::internal::validateBatchFactor(
++        i, graph[i].get(),
++        {!factorIsNull_[i], plan.blocks.size(),
++         static_cast<size_t>(plan.rowCount), plan.sendable},
++        [&](size_t k) { return plan.blocks[k].key; });
 +  }
 +}
  
@@ -88979,25 +89624,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -  } catch (...) {
 +void SparseJacobianPlan::validateLayout(const NonlinearFactorGraph& graph,
 +                                        const Values& values) const {
-+  auto column = columnInfo_.begin();
-+  for (const auto entry : values) {
-+    if (column == columnInfo_.end())
-+      throw std::invalid_argument("unexpected key " +
-+                                  DefaultKeyFormatter(entry.key));
-+    if (entry.key != column->first)
-+      throw std::invalid_argument("expected key " +
-+                                  DefaultKeyFormatter(column->first) +
-+                                  ", got " + DefaultKeyFormatter(entry.key));
-+    const size_t dim = entry.value.dim();
-+    if (dim != column->second.dim)
-+      throw std::invalid_argument(
-+          "key " + DefaultKeyFormatter(entry.key) + ": expected dimension " +
-+          std::to_string(column->second.dim) + ", got " + std::to_string(dim));
-+    ++column;
-+  }
-+  if (column != columnInfo_.end())
-+    throw std::invalid_argument("missing key " +
-+                                DefaultKeyFormatter(column->first));
++  gtsam::internal::validateBatchValues(columnInfo_, values);
 +  validateFactorLayout(graph);
 +}
 +
@@ -90070,6 +90697,114 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      },
      {
 --- /dev/null
++++ gtsam-no-tbb-4.3.0/gtsam/nonlinear/internal/BatchGraphTopology.h
+@@ -0,0 +1,105 @@
++/* GTSAM Copyright 2026, Georgia Tech Research Corporation. See LICENSE. */
++#pragma once
++
++#include <gtsam/linear/KeyInfo.h>
++#include <gtsam/nonlinear/NonlinearFactor.h>
++#include <gtsam/nonlinear/Values.h>
++
++#include <stdexcept>
++#include <string>
++
++namespace gtsam::internal {
++
++/// Structural metadata for one nonlinear factor slot. Activity is numerical.
++struct BatchFactorShape {
++  bool present;
++  size_t keys;
++  size_t rows;
++  bool sendable;
++};
++
++/// A batch needs a declared dimension even for factors inactive at a solution.
++inline size_t batchResidualDimension(const NonlinearFactor& factor,
++                                     size_t slot) {
++  try {
++    return factor.dim();
++  } catch (const std::runtime_error& e) {
++    throw std::invalid_argument(
++        "factor[" + std::to_string(slot) +
++        "]: cannot determine residual dimension: " + e.what());
++  }
++}
++
++/// Compare metadata using the reference's ordered keys or sparse write plan.
++template <typename KeyAt>
++void validateBatchFactor(size_t slot, const NonlinearFactor* actual,
++                         const BatchFactorShape& expected, KeyAt keyAt) {
++  auto mismatch = [slot](const std::string& detail) {
++    throw std::invalid_argument("factor[" + std::to_string(slot) +
++                                "]: " + detail);
++  };
++  if ((actual != nullptr) != expected.present) {
++    mismatch(actual ? "expected empty slot, got a factor"
++                    : "expected a factor, got empty slot");
++  }
++  if (!actual) return;
++  const auto& keys = actual->keys();
++  if (keys.size() != expected.keys) {
++    mismatch("expected " + std::to_string(expected.keys) + " keys, got " +
++             std::to_string(keys.size()));
++  }
++  for (size_t k = 0; k < keys.size(); ++k) {
++    if (keys[k] != keyAt(k)) {
++      mismatch("key[" + std::to_string(k) + "]: expected " +
++               DefaultKeyFormatter(keyAt(k)) + ", got " +
++               DefaultKeyFormatter(keys[k]));
++    }
++  }
++  const size_t rows = batchResidualDimension(*actual, slot);
++  if (rows != expected.rows) {
++    mismatch("expected " + std::to_string(expected.rows) +
++             " residual rows, got " + std::to_string(rows));
++  }
++  if (actual->sendable() != expected.sendable) {
++    mismatch(expected.sendable
++                 ? "expected sendable factor, got caller-thread factor"
++                 : "expected caller-thread factor, got sendable factor");
++  }
++}
++
++/// Compare keys and tangent dimensions in a single ordered pass.
++inline void validateBatchValues(const KeyInfo& columns, const Values& values) {
++  auto column = columns.begin();
++  for (const auto entry : values) {
++    if (column == columns.end()) {
++      throw std::invalid_argument("unexpected key " +
++                                  DefaultKeyFormatter(entry.key));
++    }
++    if (entry.key != column->first) {
++      throw std::invalid_argument("expected key " +
++                                  DefaultKeyFormatter(column->first) +
++                                  ", got " + DefaultKeyFormatter(entry.key));
++    }
++    const size_t dim = entry.value.dim();
++    if (dim != column->second.dim) {
++      throw std::invalid_argument(
++          "key " + DefaultKeyFormatter(entry.key) + ": expected dimension " +
++          std::to_string(column->second.dim) + ", got " + std::to_string(dim));
++    }
++    ++column;
++  }
++  if (column != columns.end()) {
++    throw std::invalid_argument("missing key " +
++                                DefaultKeyFormatter(column->first));
++  }
++}
++
++/// Check slot count before indexing a graph with the reference layout.
++inline void validateBatchFactorCount(size_t expected, size_t actual) {
++  if (actual != expected) {
++    throw std::invalid_argument("expected " + std::to_string(expected) +
++                                " factor slots, got " + std::to_string(actual));
++  }
++}
++
++}  // namespace gtsam::internal
+--- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam/nonlinear/internal/WnoaFactorGraph-inl.h
 @@ -0,0 +1,528 @@
 +/* ----------------------------------------------------------------------------
@@ -90629,7 +91364,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  };
  
  #include <gtsam/nonlinear/Marginals.h>
-@@ -180,6 +193,40 @@ class Marginals {
+@@ -180,6 +193,65 @@ class Marginals {
    void deleteCachedShortcuts();
  };
  
@@ -90667,10 +91402,35 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  void print(string prefix = "Gradients: ") const;
 +};
 +
++#include <gtsam/nonlinear/BatchedGradients.h>
++
++class BatchGradientContributions {
++  std::vector<std::optional<gtsam::Vector>> parameters;
++  std::vector<std::optional<gtsam::Vector>> noise;
++};
++
++class BatchedGradients {
++  BatchedGradients(const std::vector<gtsam::NonlinearFactorGraph>& graphs,
++                   const std::vector<gtsam::Values>& solutions,
++                   gtsam::Gradients::Factorization factorization =
++                       gtsam::Gradients::Factorization::CHOLESKY);
++  std::vector<gtsam::VectorValues> adjoint(const std::vector<gtsam::VectorValues>& seeds) const;
++  std::vector<gtsam::Errors> pullback(const std::vector<gtsam::VectorValues>& seeds) const;
++  std::vector<gtsam::VectorValues> pushforward(const std::vector<gtsam::Errors>& directions) const;
++  std::vector<std::optional<gtsam::Vector>> parameterGradient(
++      const std::vector<gtsam::VectorValues>& seeds, const gtsam::ParameterTag& parameter) const;
++  std::vector<std::optional<gtsam::Vector>> noiseGradient(
++      const std::vector<gtsam::VectorValues>& seeds, const gtsam::SharedNoiseModel& model) const;
++  std::vector<gtsam::BatchGradientContributions> backward(
++      const std::vector<gtsam::VectorValues>& seeds,
++      const std::vector<gtsam::ParameterTag>& parameterTags,
++      const std::vector<gtsam::SharedNoiseModel>& noiseModels) const;
++};
++
  #include <gtsam/nonlinear/LinearContainerFactor.h>
  virtual class LinearContainerFactor : gtsam::NonlinearFactor {
    LinearContainerFactor(
-@@ -248,6 +295,9 @@ virtual class NonlinearOptimizerParams {
+@@ -248,6 +320,9 @@ virtual class NonlinearOptimizerParams {
    bool isCholmod() const;
    bool isIterative() const;
  
@@ -90680,7 +91440,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    // This only applies to python since matlab does not have lambda machinery.
    gtsam::NonlinearOptimizerParams::IterationHook iterationHook;
  };
-@@ -703,394 +753,4 @@ class NonlinearISAM {
+@@ -703,394 +778,4 @@ class NonlinearISAM {
    const gtsam::Values& getLinearizationPoint() const;
    const gtsam::NonlinearFactorGraph& getFactorsUnsafe() const;
  };
@@ -91801,7 +92561,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  }
  
  // Verifies SparseLevenbergMarquardt::ChangingRowsRestartCpuFromOriginalAfterAcceptedCudaPrefix.
-@@ -1612,6 +1638,326 @@ TEST(SparseLevenbergMarquardt,
+@@ -1612,6 +1638,349 @@ TEST(SparseLevenbergMarquardt,
                              params, expected);
  }
  
@@ -91866,6 +92626,29 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    } catch (const std::invalid_argument& error) {
 +      CHECK(std::string(error.what()).find("batch[8]: factor[2]") !=
 +            std::string::npos);
++    }
++  }
++}
++
++// A missing residual dimension identifies the same slot in any batch member.
++TEST(BatchedLM, RejectsMissingResidualDimension) {
++  const auto prior = std::make_shared<PriorFactor<double>>(kScalar0, 2.0);
++  NonlinearFactorGraph graph;
++  graph.resize(1);
++  graph.push_back(prior);
++  Values initial;
++  initial.insert(kScalar0, 0.0);
++  for (size_t index : {0, 1}) {
++    std::vector<NonlinearFactorGraph> graphs(2, graph);
++    graphs[index][1] = prior->cloneWithNewNoiseModel(nullptr);
++    try {
++      optimizeBatch(graphs, {initial, initial});
++      CHECK(false);
++    } catch (const std::invalid_argument& error) {
++      const std::string expected =
++          "batch[" + std::to_string(index) +
++          "]: factor[1]: cannot determine residual dimension";
++      CHECK(std::string(error.what()).find(expected) != std::string::npos);
 +    }
 +  }
 +}
@@ -92130,7 +92913,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam/nonlinear/tests/testGradients.cpp
-@@ -0,0 +1,671 @@
+@@ -0,0 +1,775 @@
 +/* ----------------------------------------------------------------------------
 + * GTSAM Copyright 2010-2026, Georgia Tech Research Corporation,
 + * Atlanta, Georgia 30332-0415
@@ -92154,6 +92937,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +#include <gtsam/linear/HessianFactor.h>
 +#include <gtsam/linear/JacobianFactor.h>
 +#include <gtsam/linear/linearExceptions.h>
++#include <gtsam/nonlinear/BatchedGradients.h>
 +#include <gtsam/nonlinear/CustomFactor.h>
 +#include <gtsam/nonlinear/GaussNewtonOptimizer.h>
 +#include <gtsam/nonlinear/Gradients.h>
@@ -92496,6 +93280,104 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  }
 +}
 +
++// Each batch item retains its explicit residual rows, ordering and inactive
++// slots.
++TEST(BatchedGradients, PreservesBayesTreeQueries) {
++  NonlinearFactorGraph graph;
++  graph.emplace_shared<ExplicitFactor>(Matrix2{{2., .4}, {-.5, 1.3}},
++                                       Vector2{1., -.7},
++                                       noiseModel::Unit::Create(2));
++  graph.push_back(NonlinearFactor::shared_ptr{});
++  graph.emplace_shared<InactivePrior>(88, Vector(Vector1{0.}),
++                                      noiseModel::Unit::Create(1));
++  Values solution;
++  solution.insert(42, Vector(Vector2{.2, -.3}));
++  solution.insert(88, Vector(Vector1{0.}));
++  const VectorValues seed{{42, Vector2{1., -.2}}};
++  for (const auto method : {Gradients::CHOLESKY, Gradients::QR}) {
++    Gradients reference(graph, solution, method);
++    BatchedGradients batch({graph, graph}, {solution, solution}, method);
++    const auto adjoints = batch.adjoint({{}, seed});
++    EXPECT(assert_equal(reference.adjoint({}), adjoints[0]));
++    EXPECT(assert_equal(reference.adjoint(seed), adjoints[1]));
++    const auto residuals = batch.pullback({seed, {}});
++    EXPECT(assert_equal(reference.pullback(seed), residuals[0]));
++    EXPECT(assert_equal(reference.pullback({}), residuals[1]));
++    const auto tangents = batch.pushforward(residuals);
++    EXPECT(assert_equal(reference.pushforward(residuals[0]), tangents[0]));
++    EXPECT(assert_equal(reference.pushforward(residuals[1]), tangents[1]));
++    CHECK_EXCEPTION(batch.backward({seed}, {}, {}), std::invalid_argument);
++  }
++  NonlinearFactorGraph singular;
++  singular.emplace_shared<ExplicitFactor>(Matrix2::Zero(), Vector2::Zero(),
++                                          noiseModel::Unit::Create(2));
++  solution.erase(88);
++  CHECK_EXCEPTION(BatchedGradients({singular}, {solution}),
++                  IndeterminateSystemException);
++}
++
++// A singleton must also supply every declared factor key, including inactive
++// ones, and every solution key must belong to the declared graph.
++TEST(BatchedGradients, RejectsInvalidReference) {
++  NonlinearFactorGraph graph;
++  graph.addPrior<Vector>(42, Vector2::Zero(), noiseModel::Unit::Create(2));
++  Values solution;
++  solution.insert(42, Vector(Vector2::Zero()));
++  graph.emplace_shared<InactivePrior>(88, Vector(Vector1::Zero()),
++                                      noiseModel::Unit::Create(1));
++  CHECK_EXCEPTION(BatchedGradients({graph}, {solution}), std::invalid_argument);
++  solution.insert(88, Vector(Vector1::Zero()));
++  solution.insert(99, 0.);
++  CHECK_EXCEPTION(BatchedGradients({graph}, {solution}), std::invalid_argument);
++}
++
++// Activity can differ by graph even when the declared residual slots match.
++TEST(BatchedGradients, IndependentActiveSets) {
++  const auto unit = noiseModel::Unit::Create(2);
++  NonlinearFactorGraph first, second;
++  for (auto* graph : {&first, &second}) {
++    graph->addPrior<Vector>(42, Vector2::Zero(), unit);
++  }
++  first.emplace_shared<InactivePrior>(42, Vector(Vector2::Zero()), unit);
++  second.addPrior<Vector>(42, Vector2::Zero(), unit);
++  Values solution;
++  solution.insert(42, Vector(Vector2::Zero()));
++  const VectorValues seed{{42, Vector2{1., 2.}}};
++  for (auto method : {Gradients::CHOLESKY, Gradients::QR}) {
++    const auto result =
++        BatchedGradients({first, second}, {solution, solution}, method)
++            .pullback({seed, seed});
++    CHECK(result[0].back().size() == 0);
++    CHECK(result[1].back().size() == 2);
++    EXPECT(assert_equal(Gradients(first, solution, method).pullback(seed),
++                        result[0]));
++    EXPECT(assert_equal(Gradients(second, solution, method).pullback(seed),
++                        result[1]));
++  }
++}
++
++// An otherwise full-rank residual must also have its advertised row count.
++TEST(BatchedGradients, ChecksReturnedRows) {
++  class WrongRows : public ExplicitFactor {
++   public:
++    using ExplicitFactor::ExplicitFactor;
++    size_t dim() const override { return 3; }
++  };
++  NonlinearFactorGraph graph;
++  graph.emplace_shared<WrongRows>(Matrix2::Identity(), Vector2::Zero(),
++                                  noiseModel::Unit::Create(2));
++  Values solution;
++  solution.insert(42, Vector(Vector2::Zero()));
++  try {
++    BatchedGradients batch({graph}, {solution});
++    CHECK(false);
++  } catch (const std::invalid_argument& e) {
++    CHECK(std::string(e.what()).find(
++              "batch[0]: Gradients factor 0: residual row count") !=
++          std::string::npos);
++  }
++}
++
 +// Nonlinear construction owns its numerical rows and supports null Gaussian noise.
 +TEST(Gradients, NonlinearOwnershipAndUnitNoise) {
 +  auto factor = std::make_shared<ExplicitFactor>(Matrix2::Identity(), Vector2::Zero(),
@@ -92616,7 +93498,12 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  NonlinearFactorGraph container;
 +  container.emplace_shared<LinearContainerFactor>(
 +      JacobianFactor(42, Matrix2::Identity(), Vector2::Zero()));
-+  CHECK_EXCEPTION(Gradients(container, nonlinear_fixture::values()), std::invalid_argument);
++  EXPECT_LONGS_EQUAL(2, container[0]->dim());
++  Values solution;
++  solution.insert(42, Vector(Vector2::Zero()));
++  CHECK_EXCEPTION(Gradients(container, solution), std::invalid_argument);
++  CHECK_EXCEPTION(BatchedGradients({container}, {solution}),
++                  std::invalid_argument);
 +}
 +
 +// Invalid orderings, missing Values and nonfinite coefficients fail explicitly.
@@ -92804,7 +93691,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam/nonlinear/tests/testGradientsParameters.cpp
-@@ -0,0 +1,546 @@
+@@ -0,0 +1,566 @@
 +/* ----------------------------------------------------------------------------
 + * GTSAM Copyright 2010-2026, Georgia Tech Research Corporation,
 + * Atlanta, Georgia 30332-0415. All Rights Reserved. See LICENSE.
@@ -92816,8 +93703,9 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 + */
 +
 +#include <CppUnitLite/TestHarness.h>
-+#include <gtsam/base/TestableAssertions.h>
 +#include <gtsam/base/Matrix.h>
++#include <gtsam/base/TestableAssertions.h>
++#include <gtsam/nonlinear/BatchedGradients.h>
 +#include <gtsam/nonlinear/CustomFactor.h>
 +#include <gtsam/nonlinear/GaussNewtonOptimizer.h>
 +#include <gtsam/nonlinear/Gradients.h>
@@ -92825,7 +93713,6 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +
 +#include <Eigen/Cholesky>
 +#include <Eigen/LU>
-+
 +#include <limits>
 +#include <memory>
 +#include <stdexcept>
@@ -93313,6 +94200,26 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  EXPECT((sharedGradient - firstGradient).norm() > 1e-6);
 +  EXPECT(assert_equal(sharedGradient, Vector(firstGradient + secondGradient),
 +                      1e-12));
++}
++
++// Noise gradients evaluate the residual again without requesting Jacobians.
++TEST(GradientsNoise, RejectsShortResidualWithoutJacobians) {
++  const auto noise = noiseModel::Diagonal::Sigmas(kUnequalSigmas, false);
++  NonlinearFactorGraph graph;
++  graph.emplace_shared<CustomFactor>(
++      noise, KeyVector{kPosition},
++      [](const CustomFactor&, const Values& values,
++         OptionalJacobianVector jacobians) -> Vector {
++        if (!jacobians) return Vector1::Zero();
++        jacobians->get()[0] = Matrix2::Identity();
++        return values.at<Vector>(kPosition);
++      });
++  const Values solution = sigmaInitial();
++  const auto seed = sigmaCotangents(solution);
++  const Gradients gradients(graph, solution);
++  CHECK_EXCEPTION(gradients.noiseGradient(seed, noise), std::invalid_argument);
++  const BatchedGradients batch({graph}, {solution});
++  CHECK_EXCEPTION(batch.backward({seed}, {}, {noise}), std::invalid_argument);
 +}
 +
 +// Unsupported models and Gaussian-only construction are rejected; a model no
@@ -134454,7 +135361,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      callbackId = uint64(0)
 --- gtsam-no-tbb-4.3.0.orig/matlab/CMakeLists.txt
 +++ gtsam-no-tbb-4.3.0/matlab/CMakeLists.txt
-@@ -58,11 +58,13 @@ if(NOT GTSAM_SHARED_LIB)
+@@ -58,11 +58,17 @@ if(NOT GTSAM_SHARED_LIB)
    list(APPEND mexFlags -DGTSAM_IMPORT_STATIC)
  endif()
  
@@ -134467,10 +135374,14 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    gtsam::CustomFactor
 +    gtsam::ILQRTracking
 +    gtsam::DDPTracking)
++
++# The batch API uses nested STL containers with optional vector elements.
++# MATLAB has no proxies for those containers.
++list(APPEND ignore gtsam::BatchedGradients gtsam::BatchGradientContributions)
  
  if (APPLE OR WIN32)
    list(APPEND ignore gtsam::Symbol)
-@@ -78,6 +80,7 @@ set(interface_files
+@@ -78,6 +84,7 @@ set(interface_files
      ${GTSAM_SOURCE_DIR}/gtsam/geometry/cameras.i
      ${GTSAM_SOURCE_DIR}/gtsam/linear/linear.i
      ${GTSAM_SOURCE_DIR}/gtsam/nonlinear/nonlinear.i
@@ -134478,7 +135389,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      ${GTSAM_SOURCE_DIR}/gtsam/nonlinear/values.i
      ${GTSAM_SOURCE_DIR}/gtsam/nonlinear/custom.i
      ${GTSAM_SOURCE_DIR}/gtsam/constrained/constrained.i
-@@ -85,10 +88,18 @@ set(interface_files
+@@ -85,10 +92,18 @@ set(interface_files
      ${GTSAM_SOURCE_DIR}/gtsam/symbolic/symbolic.i
      ${GTSAM_SOURCE_DIR}/gtsam/sam/sam.i
      ${GTSAM_SOURCE_DIR}/gtsam/slam/slam.i
@@ -134497,7 +135408,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  )
  if(GTSAM_USE_MOSEK)
    list(APPEND interface_files
-@@ -116,7 +127,6 @@ if(GTSAM_UNSTABLE_INSTALL_MATLAB_TOOLBOX
+@@ -116,7 +131,6 @@ if(GTSAM_UNSTABLE_INSTALL_MATLAB_TOOLBOX
      list(APPEND mexFlags -DGTSAM_IMPORT_STATIC)
    endif()
  
@@ -135194,6 +136105,63 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +assert(threw, 'Expected the invalid query to throw.');
 +end
 --- /dev/null
++++ gtsam-no-tbb-4.3.0/matlab/gtsam_tests/testImuBatchIntegration.m
+@@ -0,0 +1,54 @@
++% Batch IMU integration matches the per-sample loop for full real input and
++% rejects sparse or complex input before integrating anything.
++function testImuBatchIntegration
++import gtsam.*
++bias = imuBias.ConstantBias();
++params = PreintegrationCombinedParams.MakeSharedU(9.81);
++backends = {@PreintegratedImuMeasurements, ...
++            @PreintegratedImuMeasurementsManifold, ...
++            @PreintegratedImuMeasurementsTangent, ...
++            @PreintegratedImuMeasurementsLieGroup, ...
++            @PreintegratedImuMeasurementsG, ...
++            @PreintegratedCombinedMeasurements, ...
++            @PreintegratedCombinedMeasurementsManifold, ...
++            @PreintegratedCombinedMeasurementsLieGroup, ...
++            @PreintegratedCombinedMeasurementsG};
++accelerations = [.7, .6, .8; -.2, -.1, -.3; 2, 2.1, 1.9];
++angularVelocities = [.3, .2, .1; .2, .3, .4; -.4, -.3, -.2];
++timeSteps = [.05, .04, .06];
++% Each batch has one sparse or complex argument. sparse(3, 3) stores a single
++% value, so reading it as a full 3 x 3 matrix would read past its storage.
++invalid = {{sparse(3, 3), angularVelocities, timeSteps}, ...
++           {accelerations, sparse(3, 3), timeSteps}, ...
++           {accelerations, angularVelocities, sparse(timeSteps)}, ...
++           {complex(accelerations), angularVelocities, timeSteps}, ...
++           {accelerations, complex(angularVelocities), timeSteps}, ...
++           {accelerations, angularVelocities, timeSteps + .01i}};
++for i = 1:numel(backends)
++    expected = backends{i}(params, bias);
++    for j = 1:numel(timeSteps)
++        expected.integrateMeasurement(accelerations(:, j), ...
++                                      angularVelocities(:, j), timeSteps(j));
++    end
++    pim = backends{i}(params, bias);
++    pim.integrateMeasurements(accelerations, angularVelocities, timeSteps);
++    assert(pim.equals(expected, 1e-12));
++    % Rejected batches leave the populated estimate unchanged.
++    for k = 1:numel(invalid)
++        args = invalid{k};
++        assertThrows(@() pim.integrateMeasurements(args{:}));
++        assert(pim.equals(expected, 1e-12));
++    end
++end
++end
++
++function assertThrows(operation)
++% The wrapper must reject the input instead of converting it.
++threw = false;
++try
++    operation();
++catch
++    threw = true;
++end
++assert(threw, 'Expected the sparse or complex batch to throw.');
++end
+--- /dev/null
 +++ gtsam-no-tbb-4.3.0/matlab/gtsam_tests/testLpProblem.m
 @@ -0,0 +1,23 @@
 +% Exercise default and explicit active-set parameters through every LP overload.
@@ -135475,7 +136443,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +end
 --- gtsam-no-tbb-4.3.0.orig/matlab/gtsam_tests/test_gtsam.m
 +++ gtsam-no-tbb-4.3.0/matlab/gtsam_tests/test_gtsam.m
-@@ -21,12 +21,30 @@ testJacobianFactor
+@@ -21,16 +21,37 @@ testJacobianFactor
  display 'Starting: testValues'
  testValues
  
@@ -135506,6 +136474,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  %% navigation
  display 'Starting: testRotatingImuCovariance'
  testRotatingImuCovariance
+ 
++display 'Starting: testImuBatchIntegration'
++testImuBatchIntegration
++
+ %% SLAM
+ display 'Starting: testPriorFactor'
+ testPriorFactor
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/matlab/gtsam_unstable_tests/testAugmentedPoint.m
 @@ -0,0 +1,103 @@
@@ -197603,7 +198578,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    unittest.main()
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/python/gtsam/tests/test_ParameterGradients.py
-@@ -0,0 +1,305 @@
+@@ -0,0 +1,493 @@
 +"""ParameterTag identity and parameter VJPs through real Python callbacks.
 +
 +GTSAM Copyright 2010-2026, Georgia Tech Research Corporation,
@@ -197763,6 +198738,194 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +            finite = (loss(calibration, scale + step)
 +                      - loss(calibration, scale - step)) / (2 * step)
 +            self.assertAlmostEqual(expected_scale, finite, places=8)
++
++    def test_batch_rejects_topology_before_callbacks(self):
++        a, b = X(1), X(2)
++        calls = []
++        def residual(factor, values, jacobians):
++            calls.append(factor.keys())
++            raise AssertionError("topology validation evaluated a residual")
++
++        def graph(keys=(a, b), rows=1):
++            result = gtsam.NonlinearFactorGraph()
++            result.add(gtsam.CustomFactor(gtsam.noiseModel.Unit.Create(rows),
++                                          list(keys), residual))
++            return result
++
++        reference = graph()
++        solution = gtsam.Values()
++        solution.insert(a, 0.)
++        solution.insert(b, 1.)
++        bad_dim = gtsam.Values(solution)
++        bad_dim.erase(b)
++        bad_dim.insert(b, np.zeros(2))
++        empty_slot = gtsam.NonlinearFactorGraph(reference)
++        empty_slot.remove(0)
++        native = gtsam.NonlinearFactorGraph()
++        native.add(gtsam.BetweenFactorDouble(a, b, 1., gtsam.noiseModel.Unit.Create(1)))
++        cases = [
++            (graph((b, a)), solution, r"factor\[0\].*key\[0\]"),
++            (graph((a, a)), solution, r"factor\[0\].*key\[1\]"),
++            (graph((a,)), solution, r"factor\[0\].*keys"),
++            (graph(rows=2), solution, r"factor\[0\].*residual rows"),
++            (native, solution, r"factor\[0\].*caller-thread"),
++            (empty_slot, solution, r"factor\[0\].*empty slot"),
++            (gtsam.NonlinearFactorGraph(), solution, r"factor slots"),
++            (reference, bad_dim, r"dimension"),
++            (reference, gtsam.Values(), r"missing key"),
++        ]
++        for other, values, detail in cases:
++            with self.subTest(detail=detail):
++                pattern = r"batch\[1\].*" + detail
++                with self.assertRaisesRegex(ValueError, pattern):
++                    gtsam.BatchedGradients([reference, other], [solution, values])
++                if hasattr(gtsam, "cuda"):
++                    with self.assertRaisesRegex(ValueError, pattern):
++                        gtsam.cuda.optimizeBatch([reference, other], [solution, values],
++                                                 gtsam.cuda.SparseLevenbergMarquardtParams())
++        self.assertEqual(calls, [])
++        self.assertEqual(gtsam.BatchedGradients([], []).backward([], [], []), [])
++
++    def test_batch_shares_residual_pullbacks(self):
++        graphs, solutions = zip(*(problem(np.array([0.3, -0.2]), scale)
++                                  for scale in [0.8, 1.1]))
++        seed = gtsam.VectorValues()
++        seed.insert(KEY, STATE_COTANGENT)
++        seeds = [seed, gtsam.VectorValues()]
++        unused = gtsam.ParameterTag("unused")
++        model = graphs[0].at(0).noiseModel()
++        for method in (gtsam.Gradients.Factorization.CHOLESKY,
++                       gtsam.Gradients.Factorization.QR):
++            batch = gtsam.BatchedGradients(graphs, solutions, method)
++            results = batch.backward(seeds, [CALIBRATION, SCALE, unused], [model])
++            for i, result in enumerate(results):
++                scalar = gtsam.Gradients(graphs[i], solutions[i], method)
++                for j, tag in enumerate([CALIBRATION, SCALE]):
++                    expected = scalar.parameterGradient(seeds[i], tag)
++                    np.testing.assert_allclose(result.parameters[j], expected)
++                    np.testing.assert_allclose(batch.parameterGradient(seeds, tag)[i], expected)
++                self.assertIsNone(result.parameters[2])
++                expected = scalar.noiseGradient(seeds[i], model)
++                if expected is None:
++                    self.assertIsNone(result.noise[0])
++                else:
++                    np.testing.assert_allclose(result.noise[0], expected)
++                    np.testing.assert_allclose(batch.noiseGradient(seeds, model)[i], expected)
++
++    def test_batch_shared_parameter_dimension(self):
++        solution = gtsam.Values()
++        solution.insert(KEY, np.zeros(2))
++        seed = gtsam.VectorValues()
++        seed.insert(KEY, STATE_COTANGENT)
++        graphs = []
++        for size in (None, 2, None, 1):
++            def vjp(this, values, tag, cotangent, size=size):
++                if tag == SCALE and size is not None:
++                    return np.zeros(size)
++                return None
++
++            graph = gtsam.NonlinearFactorGraph()
++            graph.add(vector_factor(vjp))
++            graphs.append(graph)
++
++        # Only the second graph contributes to this prefix of the batch.
++        prefix = gtsam.BatchedGradients(graphs[:3], [solution] * 3)
++        single = prefix.parameterGradient([seed] * 3, SCALE)
++        combined = prefix.backward([seed] * 3, [CALIBRATION, SCALE], [])
++        for results in (single, [item.parameters[1] for item in combined]):
++            self.assertIsNone(results[0])
++            np.testing.assert_array_equal(results[1], np.zeros(2))
++            self.assertIsNone(results[2])
++
++        batch = gtsam.BatchedGradients(graphs, [solution] * 4)
++        with self.assertRaisesRegex(
++            ValueError, r"batch\[3\].*parameter\[0\].*expected dimension 2, got 1"
++        ):
++            batch.parameterGradient([seed] * 4, SCALE)
++        with self.assertRaisesRegex(
++            ValueError, r"batch\[3\].*parameter\[1\].*expected dimension 2, got 1"
++        ):
++            batch.backward([seed] * 4, [CALIBRATION, SCALE], [])
++
++    def test_batch_calibration_for_weighted_loss(self):
++        calibration = np.array([0.3, -0.2])
++        scales = [0.8, 1.1]
++        weights = [0.25, 0.75]
++        graphs, solutions = zip(*(problem(calibration, scale) for scale in scales))
++        seeds = []
++        for weight in weights:
++            seed = gtsam.VectorValues()
++            seed.insert(KEY, weight * STATE_COTANGENT)
++            seeds.append(seed)
++
++        results = gtsam.BatchedGradients(graphs, solutions).backward(seeds, [CALIBRATION], [])
++        gradient = sum(result.parameters[0] for result in results)
++
++        def loss(parameter):
++            return sum(weight * (STATE_COTANGENT @ problem(parameter, scale)[1].atPoint2(KEY))
++                       for weight, scale in zip(weights, scales))
++
++        for i in range(calibration.size):
++            step = np.eye(2)[i] * 1e-5
++            finite = (loss(calibration + step) - loss(calibration - step)) / 2e-5
++            self.assertAlmostEqual(gradient[i], finite, places=8)
++
++    def test_batch_noise_gradient_matches_weighted_mean_derivative(self):
++        cold = gtsam.noiseModel.Isotropic.Sigma(1, 0.1, False)
++        hot = gtsam.noiseModel.Isotropic.Sigma(1, 0.3, False)
++        graphs, solutions, seeds = [], [], []
++        for observation in (0.7, 2.0):
++            graph = gtsam.NonlinearFactorGraph()
++            graph.add(gtsam.PriorFactorDouble(KEY, 0., cold))
++            graph.add(gtsam.PriorFactorDouble(KEY, observation, hot))
++            initial = gtsam.Values()
++            initial.insert(KEY, 0.)
++            solution = gtsam.GaussNewtonOptimizer(graph, initial).optimize()
++            self.assertAlmostEqual(solution.atDouble(KEY), observation * 0.1)
++            seed = gtsam.VectorValues()
++            seed.insert(KEY, np.ones(1))
++            graphs.append(graph)
++            solutions.append(solution)
++            seeds.append(seed)
++        gradients = gtsam.BatchedGradients(graphs, solutions)
++        for obs, result in zip((0.7, 2.), gradients.backward(seeds, [], [hot])):
++            def mean(sigma):
++                return obs * 0.1**2 / (0.1**2 + sigma**2)
++            finite_difference = (mean(0.300001) - mean(0.299999)) / 2e-6
++            self.assertAlmostEqual(result.noise[0][0], finite_difference, places=8)
++
++    @unittest.skipUnless(hasattr(gtsam, "cuda"), "requires a CUDA build")
++    def test_cuda_batch_to_bayes_tree_backward(self):
++        graphs, reference = zip(*(problem(np.array([0.3, -0.2]), scale)
++                                  for scale in [0.8, 1.1]))
++        initial = gtsam.Values()
++        initial.insert(KEY, np.zeros(2))
++        params = gtsam.cuda.SparseLevenbergMarquardtParams()
++        options = gtsam.cuda.LinearSolverOptions()
++        options.backend = gtsam.cuda.LinearSolverType.Pcg
++        params.linear = options
++        # The default CPU fallback keeps this test usable on CUDA build hosts
++        # without an attached GPU. Check device use in the GPU benchmarks.
++        result = gtsam.cuda.optimizeBatch(graphs, [initial, initial], params)
++
++        def loss_seed(solution):
++            # Gradient of half the squared norm at this graph's solution.
++            seed = gtsam.VectorValues()
++            seed.insert(KEY, solution.atPoint2(KEY))
++            return seed
++
++        solutions = result.values
++        self.assertEqual(len(solutions), len(reference))
++        for actual, expected in zip(solutions, reference):
++            np.testing.assert_allclose(
++                actual.atPoint2(KEY), expected.atPoint2(KEY), atol=1e-7
++            )
++        gradients = gtsam.BatchedGradients(graphs, solutions)
++        seeds = [loss_seed(solution) for solution in solutions]
++        for i, item in enumerate(gradients.backward(seeds, [SCALE], [])):
++            expected = gtsam.Gradients(graphs[i], reference[i])
++            expected_gradient = expected.parameterGradient(loss_seed(reference[i]), SCALE)
++            np.testing.assert_allclose(item.parameters[0], expected_gradient, atol=1e-7)
 +
 +    def test_callback_and_tag_lifetimes(self):
 +        tag = gtsam.ParameterTag("temporary")
@@ -197971,6 +199134,159 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +
 +if __name__ == "__main__":
 +    unittest.main()
+--- gtsam-no-tbb-4.3.0.orig/python/gtsam/tests/test_PreintegratedImuMeasurements.py
++++ gtsam-no-tbb-4.3.0/python/gtsam/tests/test_PreintegratedImuMeasurements.py
+@@ -159,6 +159,150 @@ class TestPreintegratedImuMeasurements(G
+             pim.deskewPointsAtTimes(
+                 np.zeros((3, 1)), np.array([duration + 1e-6]))
+ 
++    @staticmethod
++    def _batch_pims():
++        """Create factories for every wrapped standard and combined PIM
++        class, each with a nonzero bias estimate."""
++        bias = gtsam.imuBias.ConstantBias(np.array([0.01, -0.02, 0.03]),
++                                          np.array([0.001, 0.002, -0.001]))
++        params = gtsam.PreintegrationParams.MakeSharedD(9.81)
++        combined_params = gtsam.PreintegrationCombinedParams.MakeSharedD(9.81)
++        standard = ("PreintegratedImuMeasurements",
++                    "PreintegratedImuMeasurementsManifold",
++                    "PreintegratedImuMeasurementsTangent",
++                    "PreintegratedImuMeasurementsLieGroup",
++                    "PreintegratedImuMeasurementsG")
++        combined = ("PreintegratedCombinedMeasurements",
++                    "PreintegratedCombinedMeasurementsManifold",
++                    "PreintegratedCombinedMeasurementsLieGroup",
++                    "PreintegratedCombinedMeasurementsG")
++        return [(name, lambda cls=getattr(gtsam, name), p=p: cls(p, bias))
++                for names, p in ((standard, params),
++                                 (combined, combined_params))
++                for name in names]
++
++    def _assert_bitwise_equal(self, actual, expected):
++        """Assert two PIMs are bitwise identical, including predictions."""
++        other_bias = gtsam.imuBias.ConstantBias(
++            np.array([0.05, 0.0, -0.02]), np.array([0.003, -0.001, 0.002]))
++        self.assertEqual(expected.deltaTij(), actual.deltaTij())
++        for field in ("deltaPij", "deltaVij", "preintMeasCov"):
++            np.testing.assert_array_equal(getattr(actual, field)(),
++                                          getattr(expected, field)())
++        np.testing.assert_array_equal(actual.deltaRij().matrix(),
++                                      expected.deltaRij().matrix())
++        # Predicting with another bias also exercises the bias Jacobians.
++        expected_state = expected.predict(gtsam.NavState(), other_bias)
++        actual_state = actual.predict(gtsam.NavState(), other_bias)
++        np.testing.assert_array_equal(actual_state.pose().matrix(),
++                                      expected_state.pose().matrix())
++        np.testing.assert_array_equal(actual_state.velocity(),
++                                      expected_state.velocity())
++
++    def test_integrate_measurements_matches_sample_loop(self):
++        """Batch integration of columns equals integrating each sample."""
++        rng = np.random.default_rng(7)
++        accelerations = np.array([0.3, -0.2, 9.7]) + rng.normal(
++            0.0, 0.5, size=(50, 3))
++        angular_velocities = rng.normal(0.0, 0.3, size=(50, 3))
++        time_steps = rng.uniform(0.004, 0.006, size=50)
++        # Column-major, row-major, and every-other-column views of the samples.
++        layouts = (
++            (accelerations.T, angular_velocities.T),
++            (np.ascontiguousarray(accelerations.T),
++             np.ascontiguousarray(angular_velocities.T)),
++            (np.repeat(accelerations.T, 2, axis=1)[:, ::2],
++             np.repeat(angular_velocities.T, 2, axis=1)[:, ::2]),
++        )
++
++        for name, create in self._batch_pims():
++            with self.subTest(name):
++                expected = create()
++                for acceleration, angular_velocity, time_step in zip(
++                        accelerations, angular_velocities, time_steps):
++                    expected.integrateMeasurement(acceleration,
++                                                  angular_velocity, time_step)
++                # Time steps may be a 1-D array, a row, or a column; the
++                # measurements may be strided views.
++                for acc, gyro in layouts:
++                    for steps in (time_steps, time_steps[np.newaxis, :],
++                                  time_steps[:, np.newaxis]):
++                        actual = create()
++                        actual.integrateMeasurements(acc, gyro, steps)
++                        # Bitwise identical, not merely close.
++                        self._assert_bitwise_equal(actual, expected)
++
++    def test_integrate_measurements_validation(self):
++        """Malformed batches raise before integrating any column: wrong shapes
++        with ValueError, non-float64 arrays with TypeError, and time steps that
++        are not positive and finite with RuntimeError, like
++        integrateMeasurement for dt <= 0."""
++        accelerations = np.tile([[0.0], [0.0], [9.81]], (1, 2))
++        angular_velocities = np.zeros((3, 2))
++        time_steps = np.full(2, 0.01)
++        wrong_shapes = (
++            # Four time steps for four samples: only the shape is wrong.
++            (np.zeros((3, 4)), np.zeros((3, 4)), np.full((2, 2), 0.01)),
++            (accelerations, angular_velocities, np.full(3, 0.01)),
++            (np.zeros((4, 2)), angular_velocities, time_steps),
++            (accelerations, np.zeros((4, 2)), time_steps),
++            (np.zeros((3, 3)), angular_velocities, time_steps),
++            (accelerations, np.zeros((3, 3)), time_steps),
++        )
++        # View arguments are not converted, like those of deskewPoints, so
++        # complex or integer arrays are rejected instead of being copied.
++        wrong_types = (
++            (accelerations.astype(complex), angular_velocities, time_steps),
++            (accelerations, angular_velocities.astype(int), time_steps),
++            (accelerations, angular_velocities, time_steps + 0.01j),
++        )
++        bad_time_steps = (np.array([0.01, 0.0]), np.array([0.01, -0.01]),
++                          np.array([0.01, np.nan]), np.array([0.01, np.inf]),
++                          np.array([0.01, -np.inf]))
++        for name, create in self._batch_pims():
++            with self.subTest(name):
++                pim = create()
++                for batch in wrong_shapes:
++                    with self.assertRaises(ValueError):
++                        pim.integrateMeasurements(*batch)
++                for batch in wrong_types:
++                    with self.assertRaises(TypeError):
++                        pim.integrateMeasurements(*batch)
++                for steps in bad_time_steps:
++                    with self.assertRaises(RuntimeError):
++                        pim.integrateMeasurements(accelerations,
++                                                  angular_velocities, steps)
++                self.assertEqual(0.0, pim.deltaTij())
++
++    def test_integrate_measurements_infinity_keeps_estimate(self):
++        """An infinite time step after a valid one raises without changing an
++        estimate that already holds measurements."""
++        accelerations = np.tile([[0.1], [0.0], [9.81]], (1, 2))
++        angular_velocities = np.tile([[0.0], [0.0], [0.1]], (1, 2))
++        for name, create in self._batch_pims():
++            with self.subTest(name):
++                pim = create()
++                pim.integrateMeasurements(accelerations, angular_velocities,
++                                          np.full(2, 0.01))
++                expected = create()
++                expected.integrateMeasurements(accelerations,
++                                               angular_velocities,
++                                               np.full(2, 0.01))
++                with self.assertRaises(RuntimeError):
++                    pim.integrateMeasurements(accelerations,
++                                              angular_velocities,
++                                              np.array([0.01, np.inf]))
++                self._assert_bitwise_equal(pim, expected)
++
++    def test_integrate_measurements_empty_batch(self):
++        """An empty batch leaves the measurements unchanged."""
++        for name, create in self._batch_pims():
++            with self.subTest(name):
++                pim = create()
++                pim.integrateMeasurements(np.zeros((3, 0)), np.zeros((3, 0)),
++                                          np.zeros(0))
++                self.assertEqual(0.0, pim.deltaTij())
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
 --- gtsam-no-tbb-4.3.0.orig/python/gtsam/tests/test_PseudorangeFactor.py
 +++ gtsam-no-tbb-4.3.0/python/gtsam/tests/test_PseudorangeFactor.py
 @@ -53,6 +53,73 @@ class TestPseudorangeFactor(GtsamTestCas
@@ -208738,6 +210054,147 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  ## Hybrid Inference Benchmark
  
  `timeHybridInference` constructs a small 2D data-association problem with a
+--- /dev/null
++++ gtsam-no-tbb-4.3.0/timing/cuda_sparse/timeBatchedGradients.py
+@@ -0,0 +1,138 @@
++"""Compare complete CUDA LM and Bayes-tree backward passes on learned odometry."""
++
++import argparse
++import json
++import statistics
++import time
++
++import gtsam
++import numpy as np
++import torch
++from torch.nn.utils import parameters_to_vector
++
++from timeBatchedLM import odometry_path
++
++
++def workload(count):
++    """Use the Gradients tutorial's 1-8-2 correction network and parameter VJP."""
++    torch.manual_seed(7)
++    model = torch.nn.Sequential(torch.nn.Linear(1, 8), torch.nn.Tanh(), torch.nn.Linear(8, 2)).double()
++    with torch.no_grad():
++        model[-1].weight.mul_(0.1)
++        model[-1].bias.zero_()
++    weights = tuple(model.parameters())
++    tag = gtsam.ParameterTag("odometry MLP")
++    graphs, initials, targets = [], [], []
++    callback_seconds = [0.]
++    noise = gtsam.noiseModel.Diagonal.Sigmas(np.array([0.08, 0.12]))
++
++    def factor(first, measured, feature):
++        feature = torch.tensor([feature], dtype=torch.float64)
++        with torch.no_grad():
++            corrected = measured - model(feature).numpy()
++
++        def error(_, values, jacobians):
++            if jacobians is not None:
++                jacobians[0], jacobians[1] = -np.eye(2), np.eye(2)
++            return values.atPoint2(first + 1) - values.atPoint2(first) - corrected
++
++        def vjp(_, values, requested, cotangent):
++            if requested != tag:
++                return None
++            start = time.perf_counter()
++            gradient = torch.autograd.grad(model(feature), weights,
++                                           grad_outputs=torch.tensor(cotangent))
++            flat = parameters_to_vector(gradient).detach().numpy()
++            callback_seconds[0] += time.perf_counter() - start
++            return flat
++
++        return gtsam.CustomFactor(noise, [first, first + 1], error, vjp)
++
++    for path in range(count):
++        original, initial = odometry_path(path)
++        graph = gtsam.NonlinearFactorGraph()
++        angles = 0.8 * np.arange(8) + 0.8 * path
++        for i, feature in enumerate(np.sin(angles)):
++            measured = initial.atPoint2(i + 1) - initial.atPoint2(i)
++            graph.add(factor(i, measured, feature))
++        graph.add(original.at(8))
++        graph.add(original.at(9))
++        targets.append(np.column_stack((0.45 + 0.08*np.cos(angles), 0.16*np.sin(angles))).cumsum(axis=0))
++        graphs.append(graph)
++        initials.append(initial)
++    return graphs, initials, targets, tag, callback_seconds
++
++
++def run(count, backend, repeats):
++    graphs, initials, targets, tag, callback_seconds = workload(count)
++    params = gtsam.cuda.SparseLevenbergMarquardtParams()
++    linear = gtsam.cuda.LinearSolverOptions()
++    linear.backend = getattr(gtsam.cuda.LinearSolverType, backend)
++    params.linear = linear
++    params.fallbackOnUnsupported = False
++    reference = None
++    for mode in ("cpu_independent", "independent", "batch"):
++        batched = mode == "batch"
++        samples = []
++        for rep in range(repeats + 1):
++            start = time.perf_counter()
++            if batched:
++                solutions = gtsam.cuda.optimizeBatch(graphs, initials, params).values
++            elif mode == "cpu_independent":
++                solutions = [gtsam.LevenbergMarquardtOptimizer(g, v, params).optimize()
++                             for g, v in zip(graphs, initials)]
++            elif backend == "DenseCholesky":
++                solutions = [gtsam.cuda.optimizeBatch([g], [v], params).values[0]
++                             for g, v in zip(graphs, initials)]
++            else:
++                solutions = [gtsam.cuda.SparseLevenbergMarquardtOptimizer(g, v, params).optimize()
++                             for g, v in zip(graphs, initials)]
++            forward_end = time.perf_counter()
++            seeds = []
++            for solution, truth in zip(solutions, targets):
++                seed = gtsam.VectorValues()
++                for i, target in enumerate(truth, 1):
++                    seed.insert(i, (solution.atPoint2(i) - target) / (8 * count))
++                seeds.append(seed)
++            construct_start = time.perf_counter()
++            if batched:
++                gradients = gtsam.BatchedGradients(graphs, solutions)
++            else:
++                gradients = [gtsam.Gradients(g, v) for g, v in zip(graphs, solutions)]
++            construct_end = time.perf_counter()
++            callback_seconds[0] = 0.
++            if batched:
++                contributions = [r.parameters[0] for r in gradients.backward(seeds, [tag], [])]
++            else:
++                contributions = [g.parameterGradient(s, tag) for g, s in zip(gradients, seeds)]
++            end = time.perf_counter()
++            # A separate probe measures the two Bayes-tree substitutions. It is
++            # deliberately outside the wall time for the complete training pass.
++            probe_start = time.perf_counter()
++            if batched:
++                gradients.adjoint(seeds)
++            else:
++                for g, s in zip(gradients, seeds):
++                    g.adjoint(s)
++            adjoint_probe = time.perf_counter() - probe_start
++            if reference is None:
++                reference = contributions
++            np.testing.assert_allclose(contributions, reference, rtol=1e-6, atol=1e-9)
++            if rep:
++                samples.append(dict(total=end-start, forward=forward_end-start,
++                                    backward=end-forward_end, construction=construct_end-construct_start,
++                                    query=end-construct_end, vjp=callback_seconds[0],
++                                    adjoint_probe=adjoint_probe))
++        print(json.dumps(dict(mode=mode, backend=backend,
++                              graphs=count, seconds={k: statistics.median(s[k] for s in samples)
++                                                     for k in samples[0]})), flush=True)
++
++
++if __name__ == "__main__":
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--backend", choices=["Cudss", "DenseCholesky", "Pcg"], default="Cudss")
++    parser.add_argument("--sizes", type=int, nargs="+", default=[1, 4, 16, 64, 256])
++    parser.add_argument("--repeats", type=int, default=3)
++    args = parser.parse_args()
++    for size in args.sizes:
++        run(size, args.backend, args.repeats)
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/timing/cuda_sparse/timeBatchedLM.py
 @@ -0,0 +1,103 @@
