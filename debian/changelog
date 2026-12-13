@@ -1,10 +1,27 @@
-gtsam (4.3.0-0ubuntu14~111.gbp4a7dd4) UNRELEASED; urgency=medium
+gtsam (4.3.0-0ubuntu14~112.gbp44d9f3) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @44d9f36bc0ac5151142ac87087df91a28016361a **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @4a7dd40dee63011c48e79e066b9ab33c23010a49 **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Sun, 13 Dec 2026 16:42:51 +0000
+  [ Avinash Subramanian ]
+  * Add a module-level write_g2o to LandmarkLocalizationDataset
+  * Let CertifiableLocalizationExample solve a given g2o file
+  * Add a matrix-weighted stereo localization notebook
+
+  [ Shaji ]
+  * Add explicit Google checks; keep complexity/size advisory
+  * Clarify check provenance; add an installable pre-commit hook
+
+  [ Frank Dellaert ]
+  * Apply the frontal triangular solve when sampling Gaussian conditionals
+  * Use the triangular factor's Eigen row count when sampling unit noise
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Sun, 13 Dec 2026 18:48:35 +0000
 
 gtsam (4.3.0-0ubuntu14~110.gbpfec520) resolute; urgency=medium
 
