@@ -1,10 +1,21 @@
-gtsam (4.3.0-0ubuntu14~105.gbp680467) UNRELEASED; urgency=medium
+gtsam (4.3.0-0ubuntu14~106.gbp929e42) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @929e42bc7f389645b9fa4bdada1b05dac4b600c9 **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @680467a65268681fdcea9960b3917d57fb0c0f87 **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Sun, 13 Dec 2026 04:25:26 +0000
+  [ Frank Dellaert ]
+  * Add MLAMBDA and make it the default lattice reduction
+  * Keep MLAMBDA overflow checks integral and cite lattice algorithms
+
+  [ DLuminary ]
+  * Compare lattice matrices with assert_equal on Matrix values
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Sun, 13 Dec 2026 15:01:30 +0000
 
 gtsam (4.3.0-0ubuntu14~104.gbpa16cea) resolute; urgency=medium
 

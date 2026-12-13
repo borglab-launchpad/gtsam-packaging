@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Borglab Builder <borglab.launchpad@gmail.com>
-Date: Dec, 13 2026 04:22:58 +0000
+Date: Dec, 13 2026 15:01:32 +0000
 Subject: [PATCH] <short summary of the patch>
 
 TODO: Put a short summary on the line above and replace this paragraph
@@ -2085,6 +2085,85 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +iframe[src*="/qp-plots/quad-profile"] { height: 820px !important; }
 +iframe[src*="/qp-plots/quad-times"] { height: 580px !important; }
 +iframe[src*="/qp-plots/g1-times"] { height: 630px !important; }
+--- /dev/null
++++ gtsam-4.3.0/doc/lattice.bib
+@@ -0,0 +1,76 @@
++@article{Agrell02,
++  author = {Agrell, E. and Eriksson, T. and Vardy, A. and Zeger, K.},
++  title = {Closest point search in lattices},
++  journal = {IEEE Transactions on Information Theory},
++  year = {2002},
++  volume = {48},
++  number = {8},
++  pages = {2201--2214},
++  doi = {10.1109/TIT.2002.800499}
++}
++
++@article{AlBorno14,
++  author = {Al Borno, M. and Chang, X.-W. and Xie, X. H.},
++  title = {On ‘decorrelation’ in solving integer least-squares problems for ambiguity determination},
++  journal = {Survey Review},
++  year = {2014},
++  volume = {46},
++  number = {334},
++  pages = {37--49},
++  doi = {10.1179/1752270612Y.0000000029}
++}
++
++@article{Chang05,
++  author = {Chang, X.-W. and Yang, X. and Zhou, T.},
++  title = {{MLAMBDA}: a modified {LAMBDA} method for integer least-squares estimation},
++  journal = {Journal of Geodesy},
++  year = {2005},
++  volume = {79},
++  number = {9},
++  pages = {552--565},
++  doi = {10.1007/s00190-005-0004-x}
++}
++
++@article{Korkine73,
++  author = {Korkine, A. and Zolotareff, G.},
++  title = {Sur les formes quadratiques},
++  journal = {Mathematische Annalen},
++  year = {1873},
++  volume = {6},
++  number = {3},
++  pages = {366--389},
++  doi = {10.1007/BF01442795}
++}
++
++@article{Lenstra82,
++  author = {Lenstra, A. K. and Lenstra, Jr., H. W. and Lovász, L.},
++  title = {Factoring polynomials with rational coefficients},
++  journal = {Mathematische Annalen},
++  year = {1982},
++  volume = {261},
++  number = {4},
++  pages = {515--534},
++  doi = {10.1007/BF01457454}
++}
++
++@article{Schnorr94,
++  author = {Schnorr, C. P. and Euchner, M.},
++  title = {Lattice basis reduction: Improved practical algorithms and solving subset sum problems},
++  journal = {Mathematical Programming},
++  year = {1994},
++  volume = {66},
++  number = {1--3},
++  pages = {181--199},
++  doi = {10.1007/BF01581144}
++}
++
++@article{Teunissen95,
++  author = {Teunissen, P. J. G.},
++  title = {The least-squares ambiguity decorrelation adjustment: a method for fast {GPS} integer ambiguity estimation},
++  journal = {Journal of Geodesy},
++  year = {1995},
++  volume = {70},
++  number = {1--2},
++  pages = {65--82},
++  doi = {10.1007/BF00863419}
++}
 --- gtsam-4.3.0.orig/doc/user_guide.md
 +++ gtsam-4.3.0/doc/user_guide.md
 @@ -3,3 +3,11 @@
@@ -2713,7 +2792,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +#undef GTSAM_CHOLESKY_HOST_DEVICE
 --- /dev/null
 +++ gtsam-4.3.0/gtsam/base/Lattice.cpp
-@@ -0,0 +1,712 @@
+@@ -0,0 +1,903 @@
 +/* ----------------------------------------------------------------------------
 +
 + * GTSAM Copyright 2010, Georgia Tech Research Corporation,
@@ -2727,7 +2806,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +
 +/**
 + *  @file   Lattice.cpp
-+ *  @brief  Implementation of Lattice (Schnorr-Euchner DECODE, LLL, KZ).
++ *  @brief  Implementation of Lattice (Schnorr-Euchner DECODE, LLL, KZ, MLAMBDA).
 + *  @date   December 12, 2026
 + **/
 +
@@ -2791,7 +2870,8 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 + * Input: n x n lower-triangular H with positive diagonal, x in R^n.
 + * Output: (u_hat, bestdist) where u_hat in Z^n minimizes ||x - H^{-T} u||^2.
 + */
-+std::pair<Vector, double> decodeSingle(const Matrix& H, const Vector& x3) {
++std::pair<Vector, double> decodeSingle(const Matrix& H, const Vector& x3,
++                                       size_t* nodes = nullptr) {
 +  const Eigen::Index n = H.rows();
 +  double bestdist = std::numeric_limits<double>::infinity();
 +  Eigen::Index k = n - 1;
@@ -2810,7 +2890,9 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  double y = (e(k, k) - u(k)) * lengths(k);
 +  step(k) = sgnStar(y);
 +
++  size_t visited = 0;
 +  for (;;) {
++    ++visited;
 +    const double newdist = dist(k) + y * y;
 +    if (newdist < bestdist) {
 +      if (k != 0) {
@@ -2826,6 +2908,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +        uBest = u;
 +        bestdist = newdist;
 +        if (n == 1) {
++          if (nodes) *nodes = visited;
 +          return {uBest, bestdist};
 +        }
 +        ++k;
@@ -2836,6 +2919,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    } else {
 +      // Case C: prune and move up
 +      if (k == n - 1) {
++        if (nodes) *nodes = visited;
 +        return {uBest, bestdist};
 +      }
 +      ++k;
@@ -2857,10 +2941,11 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 + * than jumping immediately to k == 1 so adjacent points on the same 1-D line
 + * are never missed.
 + */
-+Candidates decodeKBest(const Matrix& H, const Vector& x3, size_t kBest) {
++Candidates decodeKBest(const Matrix& H, const Vector& x3, size_t kBest,
++                       size_t* nodes = nullptr) {
 +  const Eigen::Index n = H.rows();
 +  if (kBest == 1) {
-+    auto [uBest, distSq] = decodeSingle(H, x3);
++    auto [uBest, distSq] = decodeSingle(H, x3, nodes);
 +    return {uBest, Vector::Constant(1, distSq)};
 +  }
 +
@@ -2889,7 +2974,9 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  double y = (e(k, k) - u(k)) * lengths(k);
 +  step(k) = sgnStar(y);
 +
++  size_t visited = 0;
 +  for (;;) {
++    ++visited;
 +    const double newdist = dist(k) + y * y;
 +    if (newdist < bestdist) {
 +      if (k != 0) {
@@ -2928,6 +3015,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +          result.coordinates.col(i) = candidates.col(best[i].slot);
 +          result.distances(i) = best[i].distance;
 +        }
++        if (nodes) *nodes = visited;
 +        return result;
 +      }
 +      ++k;
@@ -3063,6 +3151,136 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    }
 +    k = std::max<Eigen::Index>(p, 1);
 +  }
++}
++
++/**
++ * Square-root version of Chang, Yang & Zhou (2005), Algorithm 3.1.
++ * Maintain H W G = rotation, so the transformed covariance is H^T H.
++ * The remaining column norms squared are the diagonal of the Schur
++ * complement. Pivot the minimum to the last position and eliminate above
++ * it by a Householder reflection, without forming the covariance.
++ */
++void pivotCovarianceRoot(Matrix& H, MatrixInt& W, Matrix& rotation) {
++  const Eigen::Index n = H.rows();
++  Vector workspace(rotation.cols());
++  for (Eigen::Index k = n - 1; k >= 0; --k) {
++    Eigen::Index pivot;
++    H.topLeftCorner(k + 1, k + 1).colwise().squaredNorm().minCoeff(&pivot);
++    H.col(k).swap(H.col(pivot));
++    W.row(k).swap(W.row(pivot));
++
++    // Eigen's Householder puts the nonzero entry first. Reverse the rows
++    // of the active block so it lands on the diagonal instead.
++    auto column = H.col(k).head(k + 1).reverse();
++    double tau, diagonal;
++    column.makeHouseholderInPlace(tau, diagonal);
++    if (!std::isfinite(diagonal) || diagonal == 0.0) {
++      throw std::invalid_argument("Lattice: invalid MLAMBDA pivot");
++    }
++    if (tau != 0.0) {
++      H.topLeftCorner(k + 1, k).colwise().reverse().applyHouseholderOnTheLeft(
++          column.tail(k), tau, workspace.data());
++      rotation.topRows(k + 1).colwise().reverse().applyHouseholderOnTheLeft(
++          column.tail(k), tau, workspace.data());
++    }
++    H.col(k).head(k).setZero();
++    H(k, k) = diagonal;
++    if (diagonal < 0.0) {
++      H.row(k).head(k + 1) *= -1.0;
++      rotation.row(k) *= -1.0;
++    }
++  }
++}
++
++/// H = sqrt(D) L. A Gauss step H <- H Z requires W <- Z^{-1} W.
++void integerGauss(Matrix& H, MatrixInt& W, Eigen::Index i, Eigen::Index j) {
++  const double ratio = H(i, j) / H(i, i);
++  if (std::abs(ratio) <= 0.5) return;
++  // Lazy updates can produce large intermediate coefficients. Keep W exact
++  // both in int64_t arithmetic and when exposed as a double matrix.
++  constexpr int64_t limit = int64_t{1} << 53;
++  if (!std::isfinite(ratio) || std::abs(ratio) > limit) {
++    throw std::overflow_error("Lattice: MLAMBDA coefficient out of range");
++  }
++  const int64_t q = std::llround(ratio);
++  // A product beyond twice the limit cannot be cancelled by W(i,k).
++  // Divide first to keep the check exact and avoid overflowing the product.
++  const int64_t maxFactor = (2 * limit) / std::abs(q);
++  for (Eigen::Index k = 0; k < W.cols(); ++k) {
++    if (std::abs(W(j, k)) > maxFactor) {
++      throw std::overflow_error("Lattice: MLAMBDA transform out of range");
++    }
++    W(i, k) += q * W(j, k);
++    if (std::abs(W(i, k)) > limit) {
++      throw std::overflow_error("Lattice: MLAMBDA transform out of range");
++    }
++  }
++  const Eigen::Index length = H.rows() - i;
++  H.col(j).tail(length) -= static_cast<double>(q) * H.col(i).tail(length);
++}
++
++/// Swap adjacent coordinates and restore triangular form with one reflection.
++void permuteMLambda(Matrix& H, MatrixInt& W, Matrix& rotation, Eigen::Index j) {
++  const Eigen::Index i = j + 1;
++  const double a = H(j, j), b = H(i, j);
++  const double r = std::hypot(a, b);
++  H.col(j).swap(H.col(i));
++  W.row(j).swap(W.row(i));
++  // Map the new column [a, b] at i to [0, r], keeping H(j,j) positive.
++  const Eigen::JacobiRotation<double> givens(b / r, -a / r);
++  H.leftCols(i).applyOnTheLeft(j, i, givens);
++  H.row(j).head(i) *= -1.0;
++  H(j, i) = 0.0;
++  H(i, i) = r;
++  rotation.applyOnTheLeft(j, i, givens);
++  rotation.row(j) *= -1.0;
++}
++
++/**
++ * MLAMBDA greedy permutations and lazy integer Gauss transformations
++ * (Chang, Yang & Zhou, Algorithm 3.2). Only three adjacent swap scores
++ * can change after a permutation. Defer all other Gauss steps to the end.
++ */
++void reduceMLambda(Matrix& H, MatrixInt& W, Matrix& rotation) {
++  pivotCovarianceRoot(H, W, rotation);
++  const Eigen::Index n = H.rows();
++  if (n == 1) return;
++  // Al Borno, Chang & Xie (2014), Algorithm 3: when an adjacent
++  // Gauss step is actually needed, finish its column to prevent growth
++  // below the subdiagonal. Other columns wait until swaps are over.
++  const auto reduceColumn = [&](Eigen::Index j) {
++    for (Eigen::Index i = j + 1; i < n; ++i) {
++      integerGauss(H, W, i, j);
++    }
++  };
++  Vector scores(n - 1);
++  Eigen::Index first = 0, last = n - 2;
++  for (;;) {
++    for (Eigen::Index j = first; j <= last; ++j) {
++      const Eigen::Index i = j + 1;
++      scores(j) = 1.0;
++      if (H(j, j) < H(i, i)) {
++        // Evaluate the Gauss step without touching H or W. The ratio
++        // new d_i / old d_i is d_j / d_i + reduced L(i,j)^2.
++        const double scale = H(j, j) / H(i, i);
++        const double entry = H(i, j) / H(i, i);
++        const double reduced = entry - std::round(entry);
++        scores(j) = scale * scale + reduced * reduced;
++      }
++    }
++    Eigen::Index best;
++    // Avoid cycling on a swap whose gain is just roundoff.
++    constexpr double threshold =
++        1.0 - 8 * std::numeric_limits<double>::epsilon();
++    if (scores.minCoeff(&best) >= threshold) break;
++    if (std::abs(H(best + 1, best)) > 0.5 * H(best + 1, best + 1)) {
++      reduceColumn(best);
++    }
++    permuteMLambda(H, W, rotation, best);
++    first = std::max<Eigen::Index>(0, best - 1);
++    last = std::min(n - 2, best + 1);
++  }
++  for (Eigen::Index j = 0; j < n - 1; ++j) reduceColumn(j);
 +}
 +
 +/**
@@ -3225,6 +3443,10 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +// Lattice
 +/* ************************************************************************* */
 +Lattice::Lattice(const Matrix& generator, LatticeReduction reduction)
++    : Lattice(generator, reduction, Matrix()) {}
++
++Lattice::Lattice(const Matrix& generator, LatticeReduction reduction,
++                 Matrix inverseGenerator)
 +    : reduction_(reduction), generator_(generator) {
 +  const Eigen::Index n = generator_.rows();
 +  const Eigen::Index m = generator_.cols();
@@ -3233,8 +3455,27 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +        "Lattice: generator matrix must be n x m with 1 <= n <= m");
 +  }
 +
-+  reducedGenerator_ = generator_;
 +  MatrixInt W = MatrixInt::Identity(n, n);
++  if (reduction == LatticeReduction::MLAMBDA) {
++    if (inverseGenerator.size() == 0) {
++      lowerTriangularQR(generator_, &lowerTriangular_, &rotation_);
++      inverseLowerTriangular_ =
++          lowerTriangular_.triangularView<Eigen::Lower>().solve(
++              Matrix::Identity(n, n));
++    } else {
++      inverseLowerTriangular_ = std::move(inverseGenerator);
++      rotation_ = Matrix::Identity(n, n);
++    }
++    reduceMLambda(inverseLowerTriangular_, W, rotation_);
++    unimodularTransform_ = W.cast<double>();
++    reducedGenerator_.noalias() = unimodularTransform_ * generator_;
++    lowerTriangular_ =
++        inverseLowerTriangular_.triangularView<Eigen::Lower>().solve(
++            Matrix::Identity(n, n));
++    return;
++  }
++
++  reducedGenerator_ = generator_;
 +
 +  if (reduction_ == LatticeReduction::LLL) {
 +    reduceLLL(&reducedGenerator_, &W, 0.99);
@@ -3265,8 +3506,11 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  }
 +  // Q = L * L^T = R^T * R with R = L^T upper-triangular.
 +  // G = R^{-1} satisfies G * G^T = R^{-1} * R^{-T} = Q^{-1}.
-+  const Matrix R = llt.matrixU();
++  Matrix R = llt.matrixU();
 +  const Matrix G = R.triangularView<Eigen::Upper>().solve(Matrix::Identity(n, n));
++  if (reduction == LatticeReduction::MLAMBDA) {
++    return Lattice(G, reduction, std::move(R));
++  }
 +  return Lattice(G, reduction);
 +}
 +
@@ -3286,7 +3530,23 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  }
 +  // Lambda = L * L^T => G = L satisfies G * G^T = Lambda.
 +  const Matrix G = llt.matrixL();
++  if (reduction == LatticeReduction::MLAMBDA) {
++    return Lattice(G, reduction, llt.matrixL().solve(Matrix::Identity(n, n)));
++  }
 +  return Lattice(G, reduction);
++}
++
++size_t internal::latticeSearchNodes(const Lattice& lattice, const Vector& uHat,
++                                    size_t k) {
++  if (k == 0 || uHat.size() != lattice.generator().rows() ||
++      !uHat.allFinite()) {
++    throw std::invalid_argument("Lattice: invalid benchmark query");
++  }
++  const Vector x = lattice.generator().transpose() * uHat;
++  size_t nodes = 0;
++  decodeKBest(lattice.inverseLowerTriangular(), lattice.rotation() * x, k,
++              &nodes);
++  return nodes;
 +}
 +
 +LatticePoint Lattice::closestPoint(const Vector& x) const {
@@ -3410,10 +3670,20 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}
 +
 +void Lattice::print(const std::string& s) const {
-+  const char* redName = (reduction_ == LatticeReduction::None)
-+                            ? "None"
-+                            : (reduction_ == LatticeReduction::LLL ? "LLL"
-+                                                                   : "KZ");
++  const char* redName = "None";
++  switch (reduction_) {
++    case LatticeReduction::None:
++      break;
++    case LatticeReduction::LLL:
++      redName = "LLL";
++      break;
++    case LatticeReduction::KZ:
++      redName = "KZ";
++      break;
++    case LatticeReduction::MLAMBDA:
++      redName = "MLAMBDA";
++      break;
++  }
 +  std::cout << (s.empty() ? "" : s + " ") << "Lattice(n=" << dimension()
 +            << ", m=" << ambientDimension() << ", reduction=" << redName
 +            << ")\n";
@@ -3428,7 +3698,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}  // namespace gtsam
 --- /dev/null
 +++ gtsam-4.3.0/gtsam/base/Lattice.h
-@@ -0,0 +1,265 @@
+@@ -0,0 +1,302 @@
 +/* ----------------------------------------------------------------------------
 +
 + * GTSAM Copyright 2010, Georgia Tech Research Corporation,
@@ -3442,14 +3712,36 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +
 +/**
 + *  @file   Lattice.h
-+ *  @brief  General lattice basis reduction (LLL, Korkine-Zolotareff) and
++ *  @brief  General lattice basis reduction (LLL, KZ, MLAMBDA) and
 + *          Schnorr-Euchner closest-point / K-closest / shortest-vector search.
 + *  @date   December 12, 2026
 + *
-+ *  Implements the algorithms of:
-+ *  E. Agrell, T. Eriksson, A. Vardy, and K. Zeger, "Closest Point Search in
-+ *  Lattices," IEEE Trans. Information Theory, vol. 48, no. 8, pp. 2201-2214,
-+ *  Aug. 2002.
++ *  The row-generator convention and closest-point decoder follow
++ *  E. Agrell, T. Eriksson, A. Vardy and K. Zeger, "Closest Point Search in
++ *  Lattices," IEEE Trans. Information Theory 48, 2201-2214 (2002).
++ *  https://doi.org/10.1109/TIT.2002.800499
++ *
++ *  MLAMBDA and integer ambiguity resolution
++ *  - X.-W. Chang, X. Yang and T. Zhou, "MLAMBDA: a modified LAMBDA method for
++ *    integer least-squares estimation," J. Geodesy 79, 552-565 (2005).
++ *    Algorithms 3.1 and 3.2. https://doi.org/10.1007/s00190-005-0004-x
++ *  - M. Al Borno, X.-W. Chang and X. H. Xie, "On 'decorrelation' in solving
++ *    integer least-squares problems for ambiguity determination," Survey
++ *    Review 46, 37-49 (2014). Algorithm 3 motivates the column updates.
++ *    https://doi.org/10.1179/1752270612Y.0000000029
++ *  - P. J. G. Teunissen, "The least-squares ambiguity decorrelation
++ *    adjustment: a method for fast GPS integer ambiguity estimation,"
++ *    J. Geodesy 70, 65-82 (1995). https://doi.org/10.1007/BF00863419
++ *
++ *  Enumeration and basis reduction
++ *  - C. P. Schnorr and M. Euchner, "Lattice basis reduction: Improved
++ *    practical algorithms and solving subset sum problems," Mathematical
++ *    Programming 66, 181-199 (1994). https://doi.org/10.1007/BF01581144
++ *  - A. K. Lenstra, H. W. Lenstra Jr. and L. Lovász, "Factoring polynomials
++ *    with rational coefficients," Math. Ann. 261, 515-534 (1982).
++ *    https://doi.org/10.1007/BF01457454
++ *  - A. Korkine and G. Zolotareff, "Sur les formes quadratiques,"
++ *    Math. Ann. 6, 366-389 (1873). https://doi.org/10.1007/BF01442795
 + **/
 +#pragma once
 +
@@ -3468,9 +3760,10 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 + * matrix prior to Schnorr-Euchner search (Agrell et al., 2002, Section IV).
 + */
 +enum class LatticeReduction {
-+  None,  ///< No integer basis reduction (W = I).
-+  LLL,   ///< Lenstra-Lenstra-Lovasz polynomial-time reduction.
-+  KZ     ///< Korkine-Zolotareff exact recursive shortest-vector reduction.
++  None,    ///< No integer basis reduction (W = I).
++  LLL,     ///< Lenstra-Lenstra-Lovasz polynomial-time reduction.
++  KZ,      ///< Korkine-Zolotareff exact recursive shortest-vector reduction.
++  MLAMBDA  ///< Modified LAMBDA with greedy swaps and lazy Gauss steps.
 +};
 +
 +/**
@@ -3515,7 +3808,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +struct traits<KClosestPointsResult> : public Testable<KClosestPointsResult> {};
 +
 +/**
-+ * General n-dimensional lattice in R^m (n <= m) with LLL / KZ basis reduction
++ * General n-dimensional lattice in R^m (n <= m) with LLL / KZ / MLAMBDA reduction
 + * and Schnorr-Euchner closest-point, K-closest, and shortest-vector search.
 + *
 + * Following Agrell et al. (2002), the rows of the n x m generator matrix G are
@@ -3539,7 +3832,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 + */
 +class GTSAM_EXPORT Lattice {
 + private:
-+  LatticeReduction reduction_ = LatticeReduction::LLL;
++  LatticeReduction reduction_ = LatticeReduction::MLAMBDA;
 +  Matrix generator_;             ///< Original n x m generator matrix G.
 +  Matrix reducedGenerator_;      ///< Reduced n x m generator matrix G_2 = W G.
 +  Matrix unimodularTransform_;   ///< Unimodular n x n integer matrix W.
@@ -3547,29 +3840,36 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  Matrix rotation_;              ///< Orthonormal n x m matrix Q (G_2 = G_3 Q).
 +  Matrix inverseLowerTriangular_;  ///< Cached n x n inverse H_3 = G_3^{-1}.
 +
++  /// Reuse an available inverse generator for MLAMBDA, or pass an empty matrix.
++  Lattice(const Matrix& generator, LatticeReduction reduction,
++          Matrix inverseGenerator);
++
 + public:
 +  /**
 +   * Construct a Lattice from an n x m generator matrix G (rows = basis
 +   * vectors, n <= m) and preprocess using the specified reduction strategy.
 +   *
-+   * @param generator n x m real generator matrix with linearly independent rows.
-+   * @param reduction Basis reduction strategy (default: LLL).
++   * @param generator n x m real generator matrix with linearly independent
++   * rows.
++   * @param reduction Basis reduction strategy (default: MLAMBDA).
 +   */
 +  explicit Lattice(const Matrix& generator,
-+                   LatticeReduction reduction = LatticeReduction::LLL);
++                   LatticeReduction reduction = LatticeReduction::MLAMBDA);
 +
 +  /**
 +   * Construct a Lattice for integer least squares with covariance matrix Q:
 +   *   min_{u in Z^n} (u - uHat)^T Q^{-1} (u - uHat).
 +   *
 +   * Factors Q = R^T R and sets G = R^{-1} so that G G^T = Q^{-1}.
++   * MLAMBDA reduces R directly. For z = Z^T u the row transformation is
++   * W = Z^{-1}, so all queries return coordinates u = W^T z as usual.
 +   *
 +   * @param covariance n x n symmetric positive-definite covariance matrix Q.
-+   * @param reduction Basis reduction strategy (default: LLL).
++   * @param reduction Basis reduction strategy (default: MLAMBDA).
 +   */
 +  static Lattice FromCovariance(
 +      const Matrix& covariance,
-+      LatticeReduction reduction = LatticeReduction::LLL);
++      LatticeReduction reduction = LatticeReduction::MLAMBDA);
 +
 +  /**
 +   * Construct a Lattice for integer least squares with information (precision)
@@ -3579,11 +3879,11 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +   * Factors Lambda = L L^T and sets G = L so that G G^T = Lambda.
 +   *
 +   * @param information n x n symmetric positive-definite precision matrix.
-+   * @param reduction Basis reduction strategy (default: LLL).
++   * @param reduction Basis reduction strategy (default: MLAMBDA).
 +   */
 +  static Lattice FromInformation(
 +      const Matrix& information,
-+      LatticeReduction reduction = LatticeReduction::LLL);
++      LatticeReduction reduction = LatticeReduction::MLAMBDA);
 +
 +  /**
 +   * Find the lattice point in Lambda(G) closest to x in R^m using the
@@ -3693,6 +3993,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +template <>
 +struct traits<Lattice> : public Testable<Lattice> {};
 +
++namespace internal {
++
++/// Count partial distances evaluated (including pruned nodes) for benchmarking.
++GTSAM_EXPORT size_t latticeSearchNodes(const Lattice& lattice,
++                                       const Vector& uHat, size_t k);
++
++}  // namespace internal
 +}  // namespace gtsam
 --- gtsam-4.3.0.orig/gtsam/base/MatrixLieGroup.h
 +++ gtsam-4.3.0/gtsam/base/MatrixLieGroup.h
@@ -3811,7 +4118,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  };
  
 +#include <gtsam/base/Lattice.h>
-+enum class LatticeReduction { None, LLL, KZ };
++enum class LatticeReduction { None, LLL, KZ, MLAMBDA };
 +
 +class LatticePoint {
 +  LatticePoint();
@@ -3836,13 +4143,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +
 +class Lattice {
 +  Lattice(const gtsam::Matrix& generator,
-+          gtsam::LatticeReduction reduction = gtsam::LatticeReduction::LLL);
++          gtsam::LatticeReduction reduction = gtsam::LatticeReduction::MLAMBDA);
 +  static gtsam::Lattice FromCovariance(
 +      const gtsam::Matrix& covariance,
-+      gtsam::LatticeReduction reduction = gtsam::LatticeReduction::LLL);
++      gtsam::LatticeReduction reduction = gtsam::LatticeReduction::MLAMBDA);
 +  static gtsam::Lattice FromInformation(
 +      const gtsam::Matrix& information,
-+      gtsam::LatticeReduction reduction = gtsam::LatticeReduction::LLL);
++      gtsam::LatticeReduction reduction = gtsam::LatticeReduction::MLAMBDA);
 +
 +  gtsam::LatticePoint closestPoint(const gtsam::Vector& x) const;
 +  gtsam::KClosestPointsResult kClosestPoints(const gtsam::Vector& x,
@@ -3952,7 +4259,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  ### 1. Group Operations
 --- /dev/null
 +++ gtsam-4.3.0/gtsam/base/doc/Lattice.ipynb
-@@ -0,0 +1,170 @@
+@@ -0,0 +1,184 @@
 +{
 + "cells": [
 +  {
@@ -3965,11 +4272,11 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    "\n",
 +    "## Overview\n",
 +    "\n",
-+    "`gtsam.Lattice` provides general-purpose lattice basis reduction (**LLL** and **Korkine–Zolotareff / KZ**) and **Schnorr–Euchner** closest-point, $K$-closest, and shortest-vector search, following Agrell, Eriksson, Vardy, and Zeger (*\"Closest Point Search in Lattices,\"* IEEE Trans. Information Theory, 2002).\n",
++    "`gtsam.Lattice` finds the closest point, the $K$ closest points, or a shortest nonzero vector in a lattice. The decoder follows {cite:t}`Agrell02` and uses the enumeration order of {cite:t}`Schnorr94`.\n",
 +    "\n",
 +    "A lattice $\\Lambda(G) = \\{ G^T \\mathbf{u} : \\mathbf{u} \\in \\mathbb{Z}^n \\}$ is defined by an $n \\times m$ generator matrix $G$ ($n \\le m$) whose rows are linearly independent basis vectors. On construction, `Lattice` preprocesses $G$ once via $G_2 = W G = G_3 Q$ (with unimodular $W \\in \\mathrm{GL}_n(\\mathbb{Z})$ and lower-triangular $G_3$) and caches $H_3 = G_3^{-1}$ for fast repeated queries.\n",
 +    "\n",
-+    "For integer least squares $\\min_{\\mathbf{u} \\in \\mathbb{Z}^n} (\\mathbf{u} - \\hat{\\mathbf{u}})^T Q^{-1} (\\mathbf{u} - \\hat{\\mathbf{u}})$—such as GNSS carrier-phase ambiguity resolution—construct the lattice directly with `Lattice.FromCovariance(Q)` or `Lattice.FromInformation(Lambda)`. The default reduction is `LatticeReduction.LLL`, which keeps preprocessing inexpensive. For repeated queries on a fixed lattice, benchmark both LLL and KZ on your own data."
++    "For integer least squares $\\min_{\\mathbf{u} \\in \\mathbb{Z}^n} (\\mathbf{u} - \\hat{\\mathbf{u}})^T Q^{-1} (\\mathbf{u} - \\hat{\\mathbf{u}})$—such as GNSS carrier-phase ambiguity resolution—construct the lattice directly with `Lattice.FromCovariance(Q)` or `Lattice.FromInformation(Lambda)`. All three constructors default to `LatticeReduction.MLAMBDA`. Pass `LatticeReduction.LLL` explicitly to retain the previous reduction. Compare construction plus search when the covariance changes every epoch. For many estimates with the same covariance, reuse the lattice and compare search times separately."
 +   ]
 +  },
 +  {
@@ -4036,7 +4343,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    "# Sheared basis for the 2D hexagonal A2 lattice (true shortest vector norm^2 = 1.0)\n",
 +    "G_hex = np.array([[1.0, 0.0], [0.5, np.sqrt(3.0) / 2.0]])\n",
 +    "shear = np.array([[5.0, 3.0], [3.0, 2.0]])  # det = 1\n",
-+    "lat = gtsam.Lattice(shear @ G_hex)          # default: LatticeReduction.LLL\n",
++    "lat = gtsam.Lattice(shear @ G_hex, gtsam.LatticeReduction.LLL)\n",
 +    "\n",
 +    "x = np.array([1.25, 0.65])\n",
 +    "best = lat.closestPoint(x)\n",
@@ -4081,7 +4388,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    "Q = A @ A.T\n",
 +    "u_hat = np.array([1.42, -0.37, 0.61])\n",
 +    "\n",
-+    "ils_lat = gtsam.Lattice.FromCovariance(Q, gtsam.LatticeReduction.LLL)\n",
++    "ils_lat = gtsam.Lattice.FromCovariance(Q)  # MLAMBDA by default\n",
 +    "kres = ils_lat.kClosestIntegers(u_hat, 5)\n",
 +    "\n",
 +    "print(\"Top-5 integer vectors (rows):\\n\", kres.coordinates)\n",
@@ -4098,11 +4405,20 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    "| Reduction | Enum Value | Best Use Case |\n",
 +    "| :--- | :--- | :--- |\n",
 +    "| None | `getattr(gtsam.LatticeReduction, \"None\")` | Low-dimensional ($n \\le 4$), already well-conditioned bases |\n",
-+    "| **LLL (default)** | `LatticeReduction.LLL` | Low preprocessing cost when $G$ or $Q$ changes per query (e.g., GNSS epochs) |\n",
-+    "| Korkine–Zolotareff | `LatticeReduction.KZ` | An exact KZ basis, or repeated queries when faster search offsets the extra reduction time |\n",
++    "| LLL {cite:p}`Lenstra82` | `LatticeReduction.LLL` | A general-purpose option when the generator changes frequently and preprocessing cost matters |\n",
++    "| **MLAMBDA (default)** | `LatticeReduction.MLAMBDA` | Correlated integer ambiguities where ordering the conditional variances may reduce search work |\n",
++    "| Korkine–Zolotareff {cite:p}`Korkine73` | `LatticeReduction.KZ` | An exact KZ basis, or repeated queries when faster search offsets the extra reduction time |\n",
++    "\n",
++    "### How MLAMBDA changes coordinates\n",
++    "\n",
++    "MLAMBDA extends the LAMBDA method for GNSS ambiguity resolution {cite:p}`Teunissen95`. The modified reduction of {cite:t}`Chang05` uses $z=Z^T u$. Since GTSAM stores basis vectors as rows, $G^T u=(W G)^T z$ with $W=Z^{-1}$. The solver accumulates $W$ using integer row operations and returns $u=W^T z$. All strategies use the same exact Schnorr–Euchner search and shrink the search radius as candidates improve.\n",
++    "\n",
++    "MLAMBDA works on a square root $H$ of the covariance, $Q=H^T H$. It pivots the smallest remaining conditional variance to the next search level, then greedily selects the adjacent swap with the largest relative decrease in variance. Integer Gauss steps are deferred until a swap needs them. Following Algorithm 3 of {cite:t}`AlBorno14`, the solver finishes that column to limit numerical growth. A final pass reduces the remaining entries.\n",
++    "\n",
++    "A lower correlation alone does not predict a faster search. Compare the number of partial distances evaluated by the [C++ benchmark](../../../timing/timeLattice.cpp) and measure elapsed time for your problem size.\n",
 +    "\n",
 +    "## See Also\n",
-+    "- Full visual walkthrough and LLL vs. KZ timing benchmarks: [LatticeExample.ipynb](../../../python/gtsam/examples/base/LatticeExample.ipynb)\n",
++    "- Visual walkthrough and timing comparisons for all four strategies in [LatticeExample.ipynb](../../../python/gtsam/examples/base/LatticeExample.ipynb)\n",
 +    "\n",
 +    "## Source\n",
 +    "- [Lattice.h](https://github.com/borglab/gtsam/blob/develop/gtsam/base/Lattice.h)\n",
@@ -4118,6 +4434,11 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  },
 +  "language_info": {
 +   "name": "python"
++  },
++  "myst": {
++   "bibliography": [
++    "../../../doc/lattice.bib"
++   ]
 +  }
 + },
 + "nbformat": 4,
@@ -4172,8 +4493,54 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
   * @brief Computes numerical derivative in argument 1 of unary function
   * @param h unary function yielding m-vector
 --- /dev/null
++++ gtsam-4.3.0/gtsam/base/tests/LatticeScenarios.h
+@@ -0,0 +1,43 @@
++/* ----------------------------------------------------------------------------
++
++ * GTSAM Copyright 2010, Georgia Tech Research Corporation,
++ * Atlanta, Georgia 30332-0415
++ * All Rights Reserved
++ * Authors: Frank Dellaert, et al. (see THANKS for the full author list)
++
++ * See LICENSE for the license information
++
++ * -------------------------------------------------------------------------- */
++
++#pragma once
++
++#include <gtsam/base/Matrix.h>
++
++#include <Eigen/QR>
++#include <cmath>
++#include <cstdint>
++#include <random>
++#include <utility>
++
++namespace gtsam::lattice_scenarios {
++
++/// Generate a covariance and float ambiguity estimate as in LatticeExample.
++/// Three broad position modes mix with tightly constrained phase modes.
++inline std::pair<Matrix, Vector> gnssLike(Eigen::Index n, uint64_t seed,
++                                          double condition = 1e5) {
++  std::mt19937_64 engine(seed);
++  std::normal_distribution<double> normal;
++  const Matrix sample =
++      Matrix::NullaryExpr(n, 3, [&] { return normal(engine); });
++  const Matrix modes =
++      sample.householderQr().householderQ() * Matrix::Identity(n, 3);
++  const Vector3 scales{condition, std::sqrt(100.0 * condition), 100.0};
++  Matrix covariance = Matrix::Identity(n, n);
++  covariance.noalias() +=
++      modes * (scales - Vector3::Ones()).asDiagonal() * modes.transpose();
++  Vector estimate =
++      Vector::NullaryExpr(n, [&] { return 2.0 * normal(engine); });
++  return {0.04 * covariance, std::move(estimate)};
++}
++
++}  // namespace gtsam::lattice_scenarios
+--- /dev/null
 +++ gtsam-4.3.0/gtsam/base/tests/testLattice.cpp
-@@ -0,0 +1,284 @@
+@@ -0,0 +1,378 @@
 +/* ----------------------------------------------------------------------------
 +
 + * GTSAM Copyright 2010, Georgia Tech Research Corporation,
@@ -4187,12 +4554,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +
 +/**
 + *  @file   testLattice.cpp
-+ *  @brief  Unit tests for gtsam::Lattice (Schnorr-Euchner DECODE, LLL, KZ).
++ *  @brief  Unit tests for gtsam::Lattice (Schnorr-Euchner DECODE, LLL, KZ, MLAMBDA).
 + *  @date   December 12, 2026
 + **/
 +
 +#include <CppUnitLite/TestHarness.h>
 +#include <gtsam/base/Lattice.h>
++#include <gtsam/base/tests/LatticeScenarios.h>
 +
 +#include <algorithm>
 +#include <cmath>
@@ -4207,6 +4575,10 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +/* ************************************************************************* */
 +namespace lattice_fixture {
 +
++constexpr LatticeReduction reductions[] = {
++    LatticeReduction::None, LatticeReduction::LLL, LatticeReduction::KZ,
++    LatticeReduction::MLAMBDA};
++
 +Matrix randomGenerator(Eigen::Index n, Eigen::Index m, uint64_t seed) {
 +  std::mt19937_64 rng(seed);
 +  std::normal_distribution<double> dist(0.0, 1.0);
@@ -4219,10 +4591,21 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  return G;
 +}
 +
-+// Dependent rows must fail before a zero pivot can stall LLL.
++// All three construction paths default to MLAMBDA and keep LLL available.
++TEST(Lattice, DefaultReduction) {
++  const Matrix2 matrix{{4.0, 1.0}, {1.0, 2.0}};
++  EXPECT(Lattice(matrix).reduction() == LatticeReduction::MLAMBDA);
++  EXPECT(Lattice::FromCovariance(matrix).reduction() ==
++         LatticeReduction::MLAMBDA);
++  EXPECT(Lattice::FromInformation(matrix).reduction() ==
++         LatticeReduction::MLAMBDA);
++  EXPECT(Lattice(matrix, LatticeReduction::LLL).reduction() ==
++         LatticeReduction::LLL);
++}
++
++// Dependent rows must fail before a zero pivot can stall reduction.
 +TEST(Lattice, RejectDependentRows) {
-+  for (const auto reduction : {LatticeReduction::None, LatticeReduction::LLL,
-+                               LatticeReduction::KZ}) {
++  for (const auto reduction : reductions) {
 +    CHECK_EXCEPTION(Lattice(Matrix2::Ones(), reduction), std::invalid_argument);
 +    CHECK_EXCEPTION(Lattice(Matrix2::Zero(), reduction), std::invalid_argument);
 +  }
@@ -4269,12 +4652,11 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}
 +
 +// Verifies unimodularity, QR factorization identities, and reduction predicates
-+// for None, LLL, and KZ on both square and rectangular (n < m) lattices.
++// for all strategies on both square and rectangular (n < m) lattices.
 +TEST(Lattice, BasisReductionIdentities) {
 +  for (const auto& dims : std::vector<std::pair<int, int>>{{4, 4}, {5, 7}, {8, 8}}) {
 +    const Matrix G = randomGenerator(dims.first, dims.second, 100 + dims.first);
-+    for (const LatticeReduction red :
-+         {LatticeReduction::None, LatticeReduction::LLL, LatticeReduction::KZ}) {
++    for (const LatticeReduction red : reductions) {
 +      const Lattice lat(G, red);
 +      const Matrix& W = lat.unimodularTransform();
 +      const Matrix& G2 = lat.reducedGenerator();
@@ -4283,14 +4665,15 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +      const Matrix& H3 = lat.inverseLowerTriangular();
 +
 +      // W is exact integer unimodular (|det W| == 1)
-+      EXPECT(equal_with_abs_tol(W, W.array().round().matrix(), 1e-12));
++      EXPECT(assert_equal(Matrix(W.array().round().matrix()), W, 1e-12));
 +      EXPECT_DOUBLES_EQUAL(1.0, std::abs(W.determinant()), 1e-9);
 +
 +      // G_2 == W * G == G_3 * Q, Q * Q^T == I_n, H_3 * G_3 == I_n
-+      EXPECT(equal_with_abs_tol(G2, W * G, 1e-9));
-+      EXPECT(equal_with_abs_tol(G2, G3 * Q, 1e-9));
-+      EXPECT(equal_with_abs_tol(Q * Q.transpose(), Matrix::Identity(dims.first, dims.first), 1e-9));
-+      EXPECT(equal_with_abs_tol(H3 * G3, Matrix::Identity(dims.first, dims.first), 1e-9));
++      const Matrix identity = Matrix::Identity(dims.first, dims.first);
++      EXPECT(assert_equal(Matrix(W * G), G2, 1e-9));
++      EXPECT(assert_equal(Matrix(G3 * Q), G2, 1e-9));
++      EXPECT(assert_equal(identity, Matrix(Q * Q.transpose()), 1e-9));
++      EXPECT(assert_equal(identity, Matrix(H3 * G3), 1e-9));
 +
 +      // Diagonal of G_3 is strictly positive
 +      for (int i = 0; i < dims.first; ++i) {
@@ -4308,7 +4691,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}
 +
 +// Verifies closestPoint and kClosestPoints against brute-force enumeration on
-+// a sheared 3D lattice, and checks exact agreement across None, LLL, and KZ.
++// a sheared 3D lattice, and checks exact agreement across all strategies.
 +TEST(Lattice, ClosestAndKClosestVsBruteForce) {
 +  Matrix G(3, 3);
 +  G << 1.0, 0.0, 0.0,
@@ -4336,8 +4719,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +            [](const auto& a, const auto& b) { return a.first < b.first; });
 +
 +  const size_t K = 12;
-+  for (const LatticeReduction red :
-+       {LatticeReduction::None, LatticeReduction::LLL, LatticeReduction::KZ}) {
++  for (const LatticeReduction red : reductions) {
 +    const Lattice lat(G, red);
 +    const LatticePoint best = lat.closestPoint(x);
 +    EXPECT_DOUBLES_EQUAL(bf[0].first, best.squaredDistance, 1e-10);
@@ -4348,6 +4730,8 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    EXPECT_DOUBLES_EQUAL(1.0, kres.weights.sum(), 1e-12);
 +    for (size_t i = 0; i < K; ++i) {
 +      EXPECT_DOUBLES_EQUAL(bf[i].first, kres.squaredDistances(i), 1e-10);
++      EXPECT(equal_with_abs_tol(bf[i].second,
++                                kres.coordinates.row(i).transpose(), 1e-12));
 +    }
 +  }
 +}
@@ -4395,6 +4779,8 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  const Lattice latKz(Grect, LatticeReduction::KZ);
 +  const auto kLll = latLll.kClosestPoints(x5, 8);
 +  const auto kKz = latKz.kClosestPoints(x5, 8);
++  const Lattice mlambda(Grect, LatticeReduction::MLAMBDA);
++  EXPECT(kLll.equals(mlambda.kClosestPoints(x5, 8), 1e-10));
 +  EXPECT(equal_with_abs_tol(kLll.squaredDistances, kKz.squaredDistances, 1e-10));
 +}
 +
@@ -4438,6 +4824,9 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  const auto r1 = latCovLll.kClosestIntegers(uHat, 10);
 +  const auto r2 = latCovKz.kClosestIntegers(uHat, 10);
 +  const auto r3 = latInfoKz.kClosestIntegers(uHat, 10);
++  const auto mlambda =
++      Lattice::FromInformation(Lambda, LatticeReduction::MLAMBDA);
++  EXPECT(r3.equals(mlambda.kClosestIntegers(uHat, 10), 1e-9));
 +
 +  EXPECT(equal_with_abs_tol(r1.squaredDistances, r2.squaredDistances, 1e-9));
 +  EXPECT(equal_with_abs_tol(r2.squaredDistances, r3.squaredDistances, 1e-9));
@@ -4449,6 +4838,78 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    const double expectedSq = du.transpose() * Lambda * du;
 +    EXPECT_DOUBLES_EQUAL(expectedSq, r2.squaredDistances(i), 1e-9);
 +  }
++}
++
++// A direct L^T D L reference gives pivot order (3,0,2,1). Swaps at 0 and
++// 2 have ratios 0.865 and 0.210. Greedy selection swaps at 2, 1, 0, then 1.
++TEST(Lattice, MLambdaGreedyReduction) {
++  const Matrix4 covariance{{147, 26, -20, 122},
++                           {26, 138, 157, -44},
++                           {-20, 157, 205, -81},
++                           {122, -44, -81, 188}};
++  const Matrix4 expectedW{
++      {0, 1, 1, -1}, {1, 1, 1, 1}, {-1, -1, -1, 0}, {-2, 0, 1, -1}};
++  const auto lattice =
++      Lattice::FromCovariance(covariance, LatticeReduction::MLAMBDA);
++  EXPECT(lattice.unimodularTransform().isApprox(expectedW, 0.0));
++  const Matrix& H = lattice.inverseLowerTriangular();
++  const Matrix4 originalRoot = H * expectedW;
++  EXPECT(covariance.isApprox(originalRoot.transpose() * originalRoot, 1e-12));
++  EXPECT(lattice.reducedGenerator().isApprox(
++      lattice.lowerTriangular() * lattice.rotation(), 1e-12));
++  // The final lazy pass bounds every entry of the unit lower factor L.
++  for (Eigen::Index i = 1; i < H.rows(); ++i) {
++    EXPECT(H.row(i).head(i).cwiseAbs().maxCoeff() <= 0.5 * H(i, i) + 1e-12);
++  }
++}
++
++// Reject an integer shear outside the exact range of the public transform.
++TEST(Lattice, MLambdaTransformOverflow) {
++  const Matrix2 covariance{{2e34, 1e17}, {1e17, 1.0}};
++  CHECK_EXCEPTION(
++      Lattice::FromCovariance(covariance, LatticeReduction::MLAMBDA),
++      std::overflow_error);
++}
++
++// A sharp variance contrast tests coordinate recovery and repeated searches.
++TEST(Lattice, CorrelatedAmbiguities) {
++  for (const auto n : {6, 10, 16}) {
++    const auto [covariance, estimate] =
++        lattice_scenarios::gnssLike(n, 41 + n, 1e6);
++    const auto baseline =
++        Lattice::FromCovariance(covariance, LatticeReduction::LLL);
++    const auto expected = baseline.kClosestIntegers(estimate, 5);
++    const auto shortest = baseline.shortestVector();
++    for (const auto reduction : reductions) {
++      if (reduction == LatticeReduction::None && n > 6) continue;
++      const auto lattice = Lattice::FromCovariance(covariance, reduction);
++      const auto result = lattice.kClosestIntegers(estimate, 5);
++      EXPECT(expected.equals(result, 1e-8));
++      EXPECT(lattice.closestInteger(estimate).coordinates.isApprox(
++          expected.coordinates.row(0).transpose(), 0.0));
++      EXPECT_DOUBLES_EQUAL(shortest.squaredDistance,
++                           lattice.shortestVector().squaredDistance, 1e-8);
++      const Matrix& W = lattice.unimodularTransform();
++      EXPECT_DOUBLES_EQUAL(1.0, std::abs(W.determinant()), 1e-8);
++      const Matrix root = lattice.inverseLowerTriangular() * W;
++      EXPECT(covariance.isApprox(root.transpose() * root, 1e-9));
++      EXPECT(lattice.reducedGenerator().isApprox(
++          lattice.lowerTriangular() * lattice.rotation(), 1e-9));
++    }
++  }
++}
++
++// A single ambiguity still has a valid pivot and no swap candidates.
++TEST(Lattice, MLambdaSingleAmbiguity) {
++  const auto lattice = Lattice::FromCovariance(4.0 * Matrix1::Identity(),
++                                               LatticeReduction::MLAMBDA);
++  const Vector1 estimate{-1.2};
++  const auto result = lattice.kClosestIntegers(estimate, 2);
++  // K=1 stops at the leaf. K=2 tries two candidates and prunes the third.
++  EXPECT_LONGS_EQUAL(1, internal::latticeSearchNodes(lattice, estimate, 1));
++  EXPECT_LONGS_EQUAL(3, internal::latticeSearchNodes(lattice, estimate, 2));
++  EXPECT_DOUBLES_EQUAL(-1.0, result.coordinates(0, 0), 0.0);
++  EXPECT_DOUBLES_EQUAL(0.16, result.squaredDistances(1), 1e-12);
 +}
 +
 +}  // namespace lattice_fixture
@@ -146197,7 +146658,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -    visual_ISAM2_example()
 --- /dev/null
 +++ gtsam-4.3.0/python/gtsam/examples/base/LatticeExample.ipynb
-@@ -0,0 +1,2325 @@
+@@ -0,0 +1,2412 @@
 +{
 + "cells": [
 +  {
@@ -146210,10 +146671,10 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    "\n",
 +    "## Overview\n",
 +    "\n",
-+    "This example demonstrates `gtsam.Lattice` (Agrell et al., 2002) visually and quantitatively:\n",
++    "This example illustrates the search and compares the reduction strategies described in the [Lattice guide](../../../../gtsam/base/doc/Lattice.ipynb).\n",
 +    "\n",
 +    "1. **2D Geometric Visualization:** Comparing a sheared hexagonal $A_2$ basis against its Korkine–Zolotareff (KZ) reduced basis and visualizing the top-$K$ Schnorr–Euchner closest lattice points and their Gaussian weights.\n",
-+    "2. **End-to-End Timing Benchmarks (`None` vs. `LLL` vs. `KZ`):** Measuring reduction time, $K = 25$ search time, and total end-to-end latency on realistic ill-conditioned covariances ($\\mathrm{cond}(Q) = 10^5$) across dimensions $n = 4 \\dots 24$."
++    "2. **End-to-End Timing Benchmarks (`None`, `LLL`, `KZ`, and `MLAMBDA`):** Measuring reduction time, $K = 25$ search time, and total end-to-end latency on synthetic ill-conditioned covariances ($\\mathrm{cond}(Q) = 10^5$) across dimensions $n = 4 \\dots 24$."
 +   ]
 +  },
 +  {
@@ -147311,11 +147772,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +   "cell_type": "markdown",
 +   "metadata": {},
 +   "source": [
-+    "## 2. End-to-End vs. Search-Only Timing: `None` vs. `LLL` vs. `KZ`\n",
++    "## 2. Construction and search times for integer ambiguities\n",
 +    "\n",
-+    "When the covariance matrix $Q$ changes at every epoch (as in GNSS carrier-phase ambiguity resolution), total runtime is **reduction time + search time**. Below we benchmark `None`, `LLL`, and `KZ` on realistic GNSS-like covariances ($\\mathrm{cond}(Q) = 10^5$, 3 elongated position modes plus $n - 3$ tight phase modes) for $K = 25$ candidates across $n = 4 \\dots 24$.\n",
++    "When the covariance matrix $Q$ changes at every epoch (as in GNSS carrier-phase ambiguity resolution), total runtime is **reduction time + search time**. Below we benchmark `None`, `LLL`, `KZ`, and `MLAMBDA` on synthetic GNSS-like covariances ($\\mathrm{cond}(Q) = 10^5$, 3 elongated position modes plus $n - 3$ tight phase modes) for $K = 25$ candidates across $n = 4 \\dots 24$.\n",
 +    "\n",
-+    "Each point is the median over ten synthetic covariances. For each case we take the median of five timed trials after a warm-up. Total time measures construction and search together. Timings include Python binding overhead. We omit unreduced search above dimension 10 because enumeration can be expensive."
++    "Each point is the median over ten synthetic covariances. For each case we take the median of five timed trials after a warm-up. Total time measures construction and search together. Timings include Python binding overhead. We omit unreduced search above dimension 10 and KZ above dimension 16 to limit enumeration cost.\n",
++    "\n",
++    "The first plot measures a single query with a new covariance. The second measures a query after construction. The [C++ benchmark](../../../../timing/timeLattice.cpp) also counts the search nodes visited without Python overhead."
 +   ]
 +  },
 +  {
@@ -147327,23 +147790,37 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +     "name": "stdout",
 +     "output_type": "stream",
 +     "text": [
-+      "  n | LLL tot (us) |  KZ tot (us) |  LLL srch |   KZ srch"
-+     ]
-+    },
-+    {
-+     "name": "stdout",
-+     "output_type": "stream",
-+     "text": [
-+      "\n",
-+      "  4 |          4.9 |          8.0 |       2.7 |       2.6\n",
-+      "  6 |          6.1 |         13.0 |       3.2 |       3.3\n",
-+      "  8 |          8.5 |         20.9 |       4.1 |       4.1\n",
-+      " 10 |         11.3 |         32.3 |       5.0 |       5.0\n",
-+      " 12 |         15.6 |         51.6 |       6.3 |       6.7\n",
-+      " 14 |         19.6 |         68.9 |       7.7 |       8.0\n",
-+      " 16 |         26.6 |        108.0 |      11.5 |      12.1\n",
-+      " 18 |         42.5 |        168.9 |      20.6 |      18.4\n",
-+      " 24 |        154.9 |        497.4 |     115.9 |     107.4\n"
++      "Median time in microseconds\n",
++      "  n  Method    Construction     Search      Total\n",
++      "  4  None               4.3       11.8       16.1\n",
++      "  4  LLL                4.0        5.0        9.0\n",
++      "  4  KZ                10.7        4.9       15.7\n",
++      "  4  MLAMBDA            3.3        4.8        8.1\n",
++      "  6  None               4.0       33.2       37.2\n",
++      "  6  LLL                5.7        6.0       11.5\n",
++      "  6  KZ                17.9        6.1       24.0\n",
++      "  6  MLAMBDA            4.8        5.8       10.5\n",
++      "  8  None               5.1       61.9       66.9\n",
++      "  8  LLL                8.5        7.8       16.1\n",
++      "  8  KZ                29.1        7.4       36.4\n",
++      "  8  MLAMBDA            6.9        7.1       14.0\n",
++      " 10  None               6.3      200.6      207.3\n",
++      " 10  LLL               11.4        8.6       19.7\n",
++      " 10  KZ                48.0        8.8       56.3\n",
++      " 10  MLAMBDA           10.1        9.4       19.6\n",
++      " 12  LLL               15.7       11.1       26.8\n",
++      " 12  KZ                79.3       12.1       90.4\n",
++      " 12  MLAMBDA           13.8       11.1       25.0\n",
++      " 14  LLL               20.6       14.0       34.6\n",
++      " 14  KZ               110.5       14.8      124.1\n",
++      " 14  MLAMBDA           18.4       13.2       32.1\n",
++      " 16  LLL               32.3       25.8       60.5\n",
++      " 16  KZ               177.6       22.7      200.0\n",
++      " 16  MLAMBDA           23.3       21.7       45.8\n",
++      " 18  LLL               39.0       39.5       77.3\n",
++      " 18  MLAMBDA           28.0       34.1       62.2\n",
++      " 24  LLL               72.5      244.9      337.5\n",
++      " 24  MLAMBDA           56.2      247.1      296.0\n"
 +     ]
 +    }
 +   ],
@@ -147366,13 +147843,14 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    "    (\"None\", getattr(gtsam.LatticeReduction, \"None\")),\n",
 +    "    (\"LLL\", gtsam.LatticeReduction.LLL),\n",
 +    "    (\"KZ\", gtsam.LatticeReduction.KZ),\n",
++    "    (\"MLAMBDA\", gtsam.LatticeReduction.MLAMBDA),\n",
 +    "]\n",
 +    "\n",
 +    "bench = {name: {\"red\": [], \"srch\": [], \"tot\": []} for name, _ in methods}\n",
 +    "for n in dims:\n",
 +    "    cases = [make_gnss_like_Q(n, 1e5, seed=200 + 31 * n + i) for i in range(n_trials)]\n",
 +    "    for name, red in methods:\n",
-+    "        if name == \"None\" and n >= 12:\n",
++    "        if (name == \"None\" and n > 10) or (name == \"KZ\" and n > 16):\n",
 +    "            bench[name][\"red\"].append(None)\n",
 +    "            bench[name][\"srch\"].append(None)\n",
 +    "            bench[name][\"tot\"].append(None)\n",
@@ -147393,10 +147871,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    "        for key, value in zip((\"red\", \"srch\", \"tot\"), np.median(timings, axis=0)):\n",
 +    "            bench[name][key].append(float(value * 1e6))\n",
 +    "\n",
-+    "print(f\"{'n':>3} | {'LLL tot (us)':>12} | {'KZ tot (us)':>12} | {'LLL srch':>9} | {'KZ srch':>9}\")\n",
++    "print(\"Median time in microseconds\")\n",
++    "print(f\"{'n':>3}  {'Method':<9} {'Construction':>12} {'Search':>10} {'Total':>10}\")\n",
 +    "for i, n in enumerate(dims):\n",
-+    "    print(f\"{n:3d} | {bench['LLL']['tot'][i]:12.1f} | {bench['KZ']['tot'][i]:12.1f} | \"\n",
-+    "          f\"{bench['LLL']['srch'][i]:9.1f} | {bench['KZ']['srch'][i]:9.1f}\")"
++    "    for name, _ in methods:\n",
++    "        row = bench[name]\n",
++    "        if row[\"tot\"][i] is not None:\n",
++    "            print(f\"{n:3d}  {name:<9} {row['red'][i]:12.1f} {row['srch'][i]:10.1f} {row['tot'][i]:10.1f}\")"
 +   ]
 +  },
 +  {
@@ -147432,10 +147913,10 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +         ],
 +         "xaxis": "x",
 +         "y": [
-+          7.3749106377363205,
-+          20.18746454268694,
-+          32.2295818477869,
-+          122.58358765393496,
++          16.0830095410347,
++          37.20808308571577,
++          66.8955035507679,
++          207.31252152472734,
 +          null,
 +          null,
 +          null,
@@ -147466,10 +147947,10 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +         ],
 +         "xaxis": "x2",
 +         "y": [
-+          5.854526534676552,
-+          18.1874493137002,
-+          29.70860805362463,
-+          119.37494855374098,
++          11.811964213848114,
++          33.2085182890296,
++          61.93749140948057,
++          200.60408860445023,
 +          null,
 +          null,
 +          null,
@@ -147499,15 +147980,15 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +         ],
 +         "xaxis": "x",
 +         "y": [
-+          4.875008016824722,
-+          6.1041209846735,
-+          8.47899354994297,
-+          11.291936971247196,
-+          15.583587810397148,
-+          19.562430679798126,
-+          26.604044251143932,
-+          42.50055644661188,
-+          154.8539148643613
++          9.020441211760044,
++          11.499971151351929,
++          16.06240402907133,
++          19.666971638798714,
++          26.770983822643757,
++          34.583499655127525,
++          60.52094977349043,
++          77.3334177210927,
++          337.5415690243244
 +         ],
 +         "yaxis": "y"
 +        },
@@ -147533,15 +148014,15 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +         ],
 +         "xaxis": "x2",
 +         "y": [
-+          2.7294736355543137,
-+          3.166613169014454,
-+          4.0833838284015656,
-+          5.0209928303956985,
-+          6.291666068136692,
-+          7.728929631412029,
-+          11.479598470032215,
-+          20.645558834075928,
-+          115.87445624172688
++          4.958012141287327,
++          5.958019755780697,
++          7.813097909092903,
++          8.624978363513947,
++          11.104042641818523,
++          13.95796425640583,
++          25.833025574684143,
++          39.45850767195225,
++          244.85401809215546
 +         ],
 +         "yaxis": "y2"
 +        },
@@ -147566,15 +148047,15 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +         ],
 +         "xaxis": "x",
 +         "y": [
-+          7.958034984767437,
-+          13.021053746342659,
-+          20.875129848718643,
-+          32.29151479899883,
-+          51.56255792826414,
-+          68.91647353768349,
-+          108.00000745803118,
-+          168.93749125301838,
-+          497.41659313440323
++          15.666475519537926,
++          24.021021090447903,
++          36.41704097390175,
++          56.31300155073404,
++          90.43794125318527,
++          124.10455383360386,
++          200.04156976938248,
++          null,
++          null
 +         ],
 +         "yaxis": "y"
 +        },
@@ -147600,15 +148081,82 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +         ],
 +         "xaxis": "x2",
 +         "y": [
-+          2.6455381885170937,
-+          3.2706884667277336,
-+          4.103989340364933,
-+          4.9578957259655,
-+          6.687012501060963,
-+          7.958034984767437,
++          4.89561352878809,
++          6.083515472710133,
++          7.353955879807472,
++          8.750008419156075,
 +          12.062489986419678,
-+          18.437043763697147,
-+          107.39604476839304
++          14.750519767403603,
++          22.687483578920364,
++          null,
++          null
++         ],
++         "yaxis": "y2"
++        },
++        {
++         "line": {
++          "color": "#c2410c",
++          "width": 2.5
++         },
++         "mode": "lines+markers",
++         "name": "MLAMBDA",
++         "type": "scatter",
++         "x": [
++          4,
++          6,
++          8,
++          10,
++          12,
++          14,
++          16,
++          18,
++          24
++         ],
++         "xaxis": "x",
++         "y": [
++          8.083414286375046,
++          10.521034710109234,
++          14.042016118764877,
++          19.646016880869865,
++          24.999957531690598,
++          32.082898542284966,
++          45.813038013875484,
++          62.16613110154867,
++          295.95859814435244
++         ],
++         "yaxis": "y"
++        },
++        {
++         "line": {
++          "color": "#c2410c",
++          "width": 2.5
++         },
++         "mode": "lines+markers",
++         "name": "MLAMBDA",
++         "showlegend": false,
++         "type": "scatter",
++         "x": [
++          4,
++          6,
++          8,
++          10,
++          12,
++          14,
++          16,
++          18,
++          24
++         ],
++         "xaxis": "x2",
++         "y": [
++          4.79153823107481,
++          5.79154584556818,
++          7.125083357095718,
++          9.436975233256817,
++          11.103926226496696,
++          13.228971511125565,
++          21.74999099224806,
++          34.08349584788084,
++          247.14600294828415
 +         ],
 +         "yaxis": "y2"
 +        }
@@ -148481,7 +149029,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    "    ),\n",
 +    "    horizontal_spacing=0.12,\n",
 +    ")\n",
-+    "colors = {\"None\": \"#94a3b8\", \"LLL\": \"#2563eb\", \"KZ\": \"#16a34a\"}\n",
++    "colors = {\"None\": \"#94a3b8\", \"LLL\": \"#2563eb\", \"KZ\": \"#16a34a\", \"MLAMBDA\": \"#c2410c\"}\n",
 +    "for name, _ in methods:\n",
 +    "    fig2.add_trace(\n",
 +    "        go.Scatter(\n",
@@ -189333,8 +189881,8 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  from gtsam.symbol_shorthand import L
 --- /dev/null
 +++ gtsam-4.3.0/python/gtsam/tests/test_Lattice.py
-@@ -0,0 +1,67 @@
-+"""Python wrapper unit tests for gtsam.Lattice (Schnorr-Euchner, LLL, KZ)."""
+@@ -0,0 +1,107 @@
++"""Python wrapper unit tests for gtsam.Lattice (Schnorr-Euchner, LLL, KZ, MLAMBDA)."""
 +
 +import unittest
 +import numpy as np
@@ -189342,13 +189890,25 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +
 +
 +class TestLattice(unittest.TestCase):
-+    """Verify Python bindings for gtsam.Lattice, LLL/KZ reduction, and K-best search."""
++    """Verify Python bindings for gtsam.Lattice, LLL/KZ/MLAMBDA reduction, and K-best search."""
++
++    def test_default_reduction(self):
++        """All Python construction paths use MLAMBDA unless overridden."""
++        matrix = np.array([[4.0, 1.0], [1.0, 2.0]])
++        for construct in (gtsam.Lattice, gtsam.Lattice.FromCovariance,
++                          gtsam.Lattice.FromInformation):
++            with self.subTest(construct=construct):
++                self.assertEqual(construct(matrix).reduction(), gtsam.LatticeReduction.MLAMBDA)
++                lll = construct(matrix, gtsam.LatticeReduction.LLL)
++                self.assertEqual(lll.reduction(), gtsam.LatticeReduction.LLL)
 +
 +    def test_reduction_identities_and_predicates(self):
-+        """None, LLL, and KZ preserve the lattice and satisfy their reduction criteria."""
++        """All strategies preserve the lattice and satisfy their reduction criteria."""
 +        rng = np.random.default_rng(123)
 +        G = rng.normal(size=(6, 6))
-+        for red in (gtsam.LatticeReduction.None_, gtsam.LatticeReduction.LLL, gtsam.LatticeReduction.KZ) if hasattr(gtsam.LatticeReduction, "None_") else (getattr(gtsam.LatticeReduction, "None"), gtsam.LatticeReduction.LLL, gtsam.LatticeReduction.KZ):
++        reduction = gtsam.LatticeReduction
++        none = reduction.None_ if hasattr(reduction, "None_") else getattr(reduction, "None")
++        for red in (none, reduction.LLL, reduction.KZ, reduction.MLAMBDA):
 +            lat = gtsam.Lattice(G, red)
 +            W = lat.unimodularTransform()
 +            G2 = lat.reducedGenerator()
@@ -189368,7 +189928,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +                self.assertTrue(lat.isKzReduced(1e-7))
 +
 +    def test_from_covariance_k_closest_integers(self):
-+        """FromCovariance + kClosestIntegers matches exact Mahalanobis distances across LLL and KZ."""
++        """FromCovariance + kClosestIntegers matches exact Mahalanobis distances across reductions."""
 +        rng = np.random.default_rng(7)
 +        A = rng.normal(size=(7, 7))
 +        Q = A @ A.T + 0.02 * np.eye(7)
@@ -189381,6 +189941,17 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +        r_lll = lat_lll.kClosestIntegers(u_hat, 15)
 +        r_kz = lat_kz.kClosestIntegers(u_hat, 15)
 +
++        mlambda = gtsam.Lattice.FromCovariance(Q, gtsam.LatticeReduction.MLAMBDA)
++        self.assertEqual(mlambda.reduction(), gtsam.LatticeReduction.MLAMBDA)
++        np.testing.assert_array_equal(
++            mlambda.kClosestIntegers(u_hat, 2).coordinates, r_lll.coordinates[:2]
++        )
++        info = gtsam.Lattice.FromInformation(Lambda, gtsam.LatticeReduction.MLAMBDA)
++        for lattice in (mlambda, info):
++            result = lattice.kClosestIntegers(u_hat, 15)
++            np.testing.assert_array_equal(result.coordinates, r_lll.coordinates)
++            np.testing.assert_allclose(result.squaredDistances, r_lll.squaredDistances)
++
 +        self.assertEqual(r_lll.size(), 15)
 +        self.assertTrue(np.allclose(r_lll.squaredDistances, r_kz.squaredDistances, atol=1e-9))
 +        self.assertTrue(np.allclose(r_lll.coordinates, r_kz.coordinates, atol=1e-12))
@@ -189389,6 +189960,23 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +        for i in range(15):
 +            du = r_kz.coordinates[i] - u_hat
 +            self.assertAlmostEqual(float(du @ Lambda @ du), float(r_kz.squaredDistances[i]), places=9)
++
++    def test_shared_reference_ambiguities(self):
++        """Check K-best ambiguities with strong common reference noise by enumeration."""
++        covariance = np.ones((3, 3)) + np.diag([1e-4, 2e-4, 1.5e-4])
++        estimate = np.array([1.19, -2.80, 4.18])
++        candidates = np.rint(estimate) + np.indices((9, 9, 9)).reshape(3, -1).T - 4
++        residuals = candidates - estimate
++        whitened = np.linalg.solve(np.linalg.cholesky(covariance), residuals.T)
++        distances = np.sum(whitened**2, axis=0)
++        best = np.argsort(distances)[:5]
++        # Outside this box at least one residual exceeds 4.5. Its marginal
++        # squared distance alone bounds the full Mahalanobis distance below.
++        self.assertLess(distances[best[-1]], 4.5**2 / covariance.diagonal().max())
++        lattice = gtsam.Lattice.FromCovariance(covariance, gtsam.LatticeReduction.MLAMBDA)
++        result = lattice.kClosestIntegers(estimate, 5)
++        np.testing.assert_array_equal(result.coordinates, candidates[best])
++        np.testing.assert_allclose(result.squaredDistances, distances[best], atol=1e-10)
 +
 +    def test_shortest_vector_a2(self):
 +        """Shortest vector on sheared hexagonal A2 lattice has squared norm 1.0."""
@@ -200553,6 +201141,41 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  int main() {
    TestResult tr;
    return TestRegistry::runAllTests(tr);
+--- gtsam-4.3.0.orig/timing/README.md
++++ gtsam-4.3.0/timing/README.md
+@@ -22,6 +22,32 @@ These helpers are private to the timing
+ API. Legacy `gttic_` microbenchmarks continue to use `gtsam/base/timing` and are
+ not candidates for migration to this harness.
+ 
++## Lattice reduction and integer search
++
++`timeLattice` compares one covariance update and one exact K-best query on
++the same synthetic ambiguity problems for each strategy. Build in Release
++mode and run from the build directory.
++
++```bash
++make -j6 timeLattice
++./timing/timeLattice --k 2 --cases 21 --repeats 7 > lattice.csv
++./timing/timeLattice --k 25 --cases 21 --repeats 7 > lattice25.csv
++```
++
++Each CSV row gives medians over timed repetitions for one seed after warmup.
++`reduction_us` covers all of `FromCovariance`, including factorization and
++cache construction even for None. `search_us` measures `kClosestIntegers`
++on the prepared lattice. `total_us` measures both together in each trial.
++For a fixed covariance reused across epochs, compare search time separately.
++`nodes` counts partial distances evaluated by the same decoder in an untimed
++query, including leaves and pruned candidates. The benchmark checks candidate
++coordinates, points, distances and weights against LLL before timing.
++
++The covariance has three randomly oriented position modes and tight phase
++modes, with a condition number of 100,000. Dimensions range from 4 to 32.
++Unreduced search stops at 10 and KZ at 16 to limit enumeration costs.
++Compare matching seeds when measuring the effect of changing reduction.
++
+ ## Hybrid Inference Benchmark
+ 
+ `timeHybridInference` constructs a small 2D data-association problem with a
 --- /dev/null
 +++ gtsam-4.3.0/timing/cuda_sparse/timeBatchedLM.py
 @@ -0,0 +1,103 @@
@@ -202000,6 +202623,119 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    }
 +  }
 +  return 0;
++}
+--- /dev/null
++++ gtsam-4.3.0/timing/timeLattice.cpp
+@@ -0,0 +1,110 @@
++/* ----------------------------------------------------------------------------
++
++ * GTSAM Copyright 2010-2026, Georgia Tech Research Corporation,
++ * Atlanta, Georgia 30332-0415
++ * All Rights Reserved
++ * Authors: Frank Dellaert, et al. (see THANKS for the full author list)
++
++ * See LICENSE for the license information
++
++ * -------------------------------------------------------------------------- */
++
++/**
++ * @file timeLattice.cpp
++ * @brief Compare lattice preprocessing and exact integer search on matched
++ * inputs.
++ */
++
++#include <gtsam/base/Lattice.h>
++#include <gtsam/base/tests/LatticeScenarios.h>
++
++#include <array>
++#include <chrono>
++#include <iostream>
++#include <stdexcept>
++#include <string>
++#include <vector>
++
++#include "internal/TimingUtils.h"
++
++using namespace gtsam;
++
++namespace {
++
++struct Method {
++  LatticeReduction reduction;
++  const char* name;
++  int maxDimension;
++};
++
++constexpr std::array<Method, 4> methods{{
++    {LatticeReduction::None, "None", 10},
++    {LatticeReduction::LLL, "LLL", 32},
++    {LatticeReduction::KZ, "KZ", 16},
++    {LatticeReduction::MLAMBDA, "MLAMBDA", 32},
++}};
++
++double median(const std::vector<double>& samples) {
++  return timing::summarizeSamples(samples, timing::MedianPolicy::kAverageMiddle)
++      .median;
++}
++
++void benchmark(int n, size_t seed, size_t k, size_t repeats) {
++  using Clock = std::chrono::steady_clock;
++  using Microseconds = std::chrono::duration<double, std::micro>;
++  const auto [covariance, estimate] = lattice_scenarios::gnssLike(n, seed);
++  const auto reference =
++      Lattice::FromCovariance(covariance, LatticeReduction::LLL)
++          .kClosestIntegers(estimate, k);
++  for (size_t i = 0; i < methods.size(); ++i) {
++    // Rotate the order to distribute slowdowns across strategies.
++    const auto& method = methods[(i + seed) % methods.size()];
++    if (n > method.maxDimension) continue;
++    const auto warmup = Lattice::FromCovariance(covariance, method.reduction);
++    if (!reference.equals(warmup.kClosestIntegers(estimate, k), 1e-8)) {
++      throw std::runtime_error("Lattice strategies disagree for seed " +
++                               std::to_string(seed) + " with " + method.name);
++    }
++    const size_t nodes = internal::latticeSearchNodes(warmup, estimate, k);
++    std::vector<double> reduction, search, total;
++    for (size_t trial = 0; trial < repeats; ++trial) {
++      const auto start = Clock::now();
++      const auto lattice =
++          Lattice::FromCovariance(covariance, method.reduction);
++      const auto ready = Clock::now();
++      const auto result = lattice.kClosestIntegers(estimate, k);
++      const auto end = Clock::now();
++      reduction.push_back(Microseconds(ready - start).count());
++      search.push_back(Microseconds(end - ready).count());
++      total.push_back(Microseconds(end - start).count());
++    }
++    std::cout << n << ',' << seed << ',' << k << ',' << method.name << ','
++              << median(reduction) << ',' << median(search) << ','
++              << median(total) << ',' << nodes << '\n';
++  }
++}
++
++}  // namespace
++
++int main(int argc, char** argv) {
++  try {
++    timing::Arguments args(argc, argv);
++    const size_t k = args.sizeValue("--k", 2);
++    const size_t cases = args.sizeValue("--cases", 21);
++    const size_t repeats = args.sizeValue("--repeats", 7);
++    args.validateAllConsumed();
++    if (!k || !cases || !repeats)
++      throw std::invalid_argument("Expected positive counts");
++    std::cout << "n,seed,k,method,reduction_us,search_us,total_us,nodes\n";
++    for (const int n : {4, 6, 8, 10, 12, 16, 20, 24, 28, 32}) {
++      for (size_t i = 0; i < cases; ++i) {
++        benchmark(n, 200 + 31 * n + i, k, repeats);
++      }
++      std::cout.flush();
++    }
++    return 0;
++  } catch (const std::exception& error) {
++    std::cerr << error.what() << '\n';
++    return 1;
++  }
 +}
 --- gtsam-4.3.0.orig/timing/timeShonanInitialization.cpp
 +++ gtsam-4.3.0/timing/timeShonanInitialization.cpp
