@@ -1,10 +1,40 @@
-gtsam-no-tbb (4.3.0-0ubuntu16~111.gbpaa149f) UNRELEASED; urgency=medium
+gtsam-no-tbb (4.3.0-0ubuntu16~112.gbp52b547) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @52b547b282e4d66bec2ff29efc4363073770b4ca **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @aa149f825d874822020fa367ec54eeb6af036cbd **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Sat, 12 Dec 2026 20:19:47 +0000
+  [ Frank Dellaert ]
+  * Batch per-epoch measurements in PseudorangeFactor[Arm] and DopplerFactor[Arm]
+  * Re-execute all 5 GNSS notebooks and preserve outputs for MyST
+  * Tighten batched GNSS factor API per review feedback
+  * Deduplicate batched GNSS IRLS, LeverArm Jacobian, and constructor boilerplate
+  * Add gtsam::Lattice with Schnorr-Euchner search, LLL, and KZ reduction
+  * Split Lattice into concise user guide and base example notebook, clean metadata, and update MyST/guidance
+  * Make LatticePoint and KClosestPointsResult constructor-less aggregate structs
+  * Fix clang-tidy narrowing conversion in KClosestPointsResult::print
+  * Fix lattice rank checks, KZ size reduction, shortest vectors and weights
+  * Update LLL triangular factors incrementally and batch lattice search results
+  * Streamline batched GNSS factors and assemble weighted Jacobians in place
+  * Use Eigen indices for GNSS Jacobian dimensions and test rows
+  * Disambiguate pseudorange block matrix initialization for GCC 11
+  * Anchor the ZOA1 receiver clock and report the matched-epoch position error
+  * Reuse precomputed Doppler observations for single differences
+  * Add MLAMBDA and make it the default lattice reduction
+  * Keep MLAMBDA overflow checks integral and cite lattice algorithms
+
+  [ inuex35 ]
+  * navigation: add batched single-difference Doppler factors
+  * docs(navigation): add SingleDifferenceDopplerFactor user guide and example notebooks
+
+  [ DLuminary ]
+  * Compare lattice matrices with assert_equal on Matrix values
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Sun, 13 Dec 2026 15:01:28 +0000
 
 gtsam-no-tbb (4.3.0-0ubuntu16~110.gbp634596) resolute; urgency=medium
 
