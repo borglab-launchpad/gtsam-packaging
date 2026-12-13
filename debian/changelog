@@ -1,10 +1,28 @@
-gtsam (4.3.0-0ubuntu14~108.gbp13d6e0) UNRELEASED; urgency=medium
+gtsam (4.3.0-0ubuntu14~109.gbpa37502) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @a37502e80329ba9b3a11da79dbc5859a96be8388 **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @13d6e07722f8336fee2cba01abfa4f39ada9d46a **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Sun, 13 Dec 2026 15:04:01 +0000
+  [ Frank Dellaert ]
+  * Add AmbiguityGraph and AmbiguityCutSpaceFactor with batch/ISAM2 Lattice resolution and navigation_gnss.i split
+  * Replace external cssrlib LAMBDA with native gtsam::Lattice in RtkAndPppExample
+  * Fix source conventions and clang-tidy narrowing conversions in testAmbiguityGraph
+  * Catch ValueError in PAR lattice fallback, tighten ratio tie check, and add regression test
+  * Address PR #2997 review: MAP default, opt-in HybridBayesNet, overlap/PPP/MATLAB fixes
+  * Add paper references to AmbiguityGraph and RtkAndPppExample docs
+  * Apply the frontal triangular solve when sampling Gaussian conditionals
+  * Reject singular-cycle hybrid targets, split hybrid helpers, and add sampling/cycle regressions
+  * Preserve the full 56-bit Symbol index when formatting keys
+  * Fix MATLAB display for GNSS ambiguity edges, graphs and MAP results
+  * Use the triangular factor's Eigen row count when sampling unit noise
+  * Conform AmbiguityGraph title and use inline MyST DOI citations
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Sun, 13 Dec 2026 16:40:17 +0000
 
 gtsam (4.3.0-0ubuntu14~107.gbp2c5745) resolute; urgency=medium
 
