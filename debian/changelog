@@ -1,10 +1,23 @@
-gtsam-no-tbb (4.3.0-0ubuntu16~129.gbpe80ac2) UNRELEASED; urgency=medium
+gtsam-no-tbb (4.3.0-0ubuntu16~130.gbpb7cd95) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @b7cd959c7b9b7a13195fd21487b513e3920695dd **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @e80ac22ef4e23e13b24d1599f647e8ebec3e8b8f **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Mon, 14 Dec 2026 01:12:20 +0000
+  [ Frank Dellaert ]
+  * Add learned control proposals and policy optimization MPC in unstable
+  * Expose learning-based planners to Python and MATLAB
+  * Document learned planning policies and link the reproducible benchmark
+  * Correct architecture guide references and planning extension points
+
+  [ Samanyu Badam ]
+  * Use path compression in the EliminationTree constructor
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Mon, 14 Dec 2026 03:22:44 +0000
 
 gtsam-no-tbb (4.3.0-0ubuntu16~128.gbp6c198c) resolute; urgency=medium
 
