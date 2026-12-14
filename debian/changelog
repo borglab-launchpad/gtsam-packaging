@@ -1,10 +1,37 @@
-gtsam-no-tbb (4.3.0-0ubuntu16~132.gbp4c6392) UNRELEASED; urgency=medium
+gtsam-no-tbb (4.3.0-0ubuntu16~133.gbpf6261a) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @f6261a6e14a21874fff9464d84bbd118c8f99c9d **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @4c6392251e458d23efcbedcb8e95c62c91f39724 **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Mon, 14 Dec 2026 03:24:57 +0000
+  [ Oluwatodimu Afolayan ]
+  * Add QCQP conversion for WNOA motion factors
+  * Validate WNOA motion factor QCQP conversion
+  * Add full GP QCQP integration tests
+  * Add Python tests for WNOA QCQP integration
+  * Add MATLAB tests for WNOA QCQP conversion
+  * Validate WNOA SDP relaxation with METIS ordering
+  * Demonstrate full GP QCQP and SDP optimization
+  * Document WNOA QCQP and SDP localization (an update to the slam README.
+  * Isolate WNOA QCQP conversion in an experimental motion factor.
+  * Revise range-only WNOA example; remove measurements from interpolated states.
+  * Add reference to GTSAM incompatibility with squared range measurements from interpolated states.
+  * Add squared-range measurements for nonlinear optimization section of range only WNOA example.
+  * Address WNOA QCQP review feedback and update range-only notebook.
+  * Address Clang-Tidy warnings in WNOA tests.
+  * Simplify key arguments per review
+
+  [ oafolaya ]
+  * Update gtsam_unstable/nonlinear/WnoaQcqpMotionFactor.h
+  * Update python/gtsam_unstable/tests/test_wnoa_augmented_point.py
+  * Update python/gtsam_unstable/examples/slam/RangeOnlyWnoaExample.ipynb
+  * Update python/gtsam_unstable/examples/slam/RangeOnlyWnoaExample.ipynb
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Mon, 14 Dec 2026 03:34:58 +0000
 
 gtsam-no-tbb (4.3.0-0ubuntu16~131.gbp343b75) resolute; urgency=medium
 
