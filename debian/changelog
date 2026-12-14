@@ -1,10 +1,52 @@
-gtsam (4.3.0-0ubuntu14~117.gbp9bc65d) UNRELEASED; urgency=medium
+gtsam (4.3.0-0ubuntu14~118.gbp6bc0b4) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @6bc0b49bc7bb1d2df18c860ef7ee02aaec8e531e **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @9bc65dcd070372be35c47712f340a85d42f81456 **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Sun, 13 Dec 2026 23:36:25 +0000
+  [ Frank Dellaert ]
+  * Add learned control proposals and policy optimization MPC in unstable
+  * Expose learning-based planners to Python and MATLAB
+  * Document learned planning policies and link the reproducible benchmark
+  * Correct architecture guide references and planning extension points
+
+  [ Oluwatodimu Afolayan ]
+  * Add QCQP conversion for WNOA motion factors
+  * Validate WNOA motion factor QCQP conversion
+  * Add full GP QCQP integration tests
+  * Add Python tests for WNOA QCQP integration
+  * Add MATLAB tests for WNOA QCQP conversion
+  * Validate WNOA SDP relaxation with METIS ordering
+  * Demonstrate full GP QCQP and SDP optimization
+  * Document WNOA QCQP and SDP localization (an update to the slam README.
+  * Isolate WNOA QCQP conversion in an experimental motion factor.
+  * Revise range-only WNOA example; remove measurements from interpolated states.
+  * Add reference to GTSAM incompatibility with squared range measurements from interpolated states.
+  * Add squared-range measurements for nonlinear optimization section of range only WNOA example.
+  * Address WNOA QCQP review feedback and update range-only notebook.
+  * Address Clang-Tidy warnings in WNOA tests.
+  * Simplify key arguments per review
+
+  [ Samanyu Badam ]
+  * Move factors of merged children in Cluster::mergeChildren
+  * Add a timing program for elimination tree and junction tree construction
+  * Use path compression in the EliminationTree constructor
+
+  [ Bayram Gök ]
+  * Demonstrate DVL mount calibration and motion observability in AUV scenarios
+  * Expose DvlCalibrationFactor in unstable navigation and split its tests
+
+  [ oafolaya ]
+  * Update gtsam_unstable/nonlinear/WnoaQcqpMotionFactor.h
+  * Update python/gtsam_unstable/tests/test_wnoa_augmented_point.py
+  * Update python/gtsam_unstable/examples/slam/RangeOnlyWnoaExample.ipynb
+  * Update python/gtsam_unstable/examples/slam/RangeOnlyWnoaExample.ipynb
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Mon, 14 Dec 2026 03:35:03 +0000
 
 gtsam (4.3.0-0ubuntu14~116.gbpaac2cd) resolute; urgency=medium
 
