@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Borglab Builder <borglab.launchpad@gmail.com>
-Date: Dec, 13 2026 23:33:07 +0000
+Date: Dec, 14 2026 00:07:45 +0000
 Subject: [PATCH] <short summary of the patch>
 
 TODO: Put a short summary on the line above and replace this paragraph
@@ -108995,6 +108995,107 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +# Tests for the trajectory-example harness shared by the *ScenarioExample
 +# executables above.
 +add_subdirectory(scenario_harness/tests)
+--- /dev/null
++++ gtsam-no-tbb-4.3.0/gtsam_unstable/examples/DvlCalibrationExample.cpp
+@@ -0,0 +1,98 @@
++/// @file DvlCalibrationExample.cpp
++/// Which maneuvers constrain a bottom-track DVL mount?
++#include <gtsam/nonlinear/LevenbergMarquardtOptimizer.h>
++#include <gtsam_unstable/examples/scenario_harness/DvlCalibration.h>
++#include <gtsam_unstable/examples/scenario_harness/IMUScenarios.h>
++#include <gtsam_unstable/navigation/DvlCalibrationFactor.h>
++
++#include <iostream>
++#include <random>
++
++namespace {
++using gtsam::DvlCalibrationFactor;
++using gtsam::Key;
++using gtsam::LevenbergMarquardtOptimizer;
++using gtsam::NonlinearFactorGraph;
++using gtsam::Point3;
++using gtsam::Pose3;
++using gtsam::Rot3;
++using gtsam::Scenario;
++using gtsam::Values;
++using gtsam::Vector3;
++using gtsam::Vector6;
++using imu_scenarios::mountExcitation;
++
++constexpr Key kMount = 0;
++
++// Generate ground-truth sensor twists via the inverse adjoint, independently
++// of the factor's cross-product implementation. Only DVL velocity is noisy.
++NonlinearFactorGraph observations(const Scenario& scenario,
++                                  const Pose3& truth) {
++  NonlinearFactorGraph graph;
++  constexpr double kSigma = 0.01;  // m/s per axis
++  const auto model = gtsam::noiseModel::Isotropic::Sigma(3, kSigma);
++  std::mt19937 engine(42);
++  std::normal_distribution<double> noise(0.0, kSigma);
++  for (int sample = 0; sample < 150; ++sample) {
++    const double time = sample * 0.2;
++    const Vector3 velocity = scenario.velocity_b(time);
++    const Vector3 omega = scenario.omega_b(time);
++    Vector6 twist;
++    twist << omega, velocity;
++    Vector3 measured = truth.inverse().Adjoint(twist).tail<3>();
++    for (int axis = 0; axis < 3; ++axis) measured(axis) += noise(engine);
++    graph.emplace_shared<DvlCalibrationFactor>(kMount, velocity, omega,
++                                               measured, model);
++  }
++  return graph;
++}
++
++void run(const char* name, const Scenario& scenario) {
++  const Pose3 truth(Rot3::RzRyRx(0.08, -0.05, 0.12), Point3(0.35, -0.1, 0.2));
++  const auto graph = observations(scenario, truth);
++  Values initial;
++  initial.insert(kMount, Pose3());
++  const auto fit = LevenbergMarquardtOptimizer(graph, initial).optimize();
++  const auto mount = fit.at<Pose3>(kMount);
++
++  // Inspect the undamped measurement system. Damping can make the solver
++  // return a value even for a completely unobserved translation.
++  const auto info = mountExcitation(graph.linearize(fit)->jacobian().first);
++  std::cout << name << ": rotation rank " << info.rotationRank
++            << ", conditional translation rank " << info.translationRank
++            << ", strengths (1/m) " << info.strengths.transpose() << '\n';
++  if (info.translationRank >= 2) {
++    const auto axis = mount.rotation().rotate(info.weakestAxis);
++    std::cout << "  Weakest body axis: " << axis.transpose() << '\n';
++  }
++  if (info.rotationRank < 3 || info.translationRank < 3) {
++    std::cout << "  Incomplete excitation. Withholding full mount.\n";
++    return;
++  }
++  std::cout << "  Lever arm (m): " << mount.translation().transpose()
++            << "\n  Rotation error (rad): "
++            << Rot3::Logmap(truth.rotation().between(mount.rotation())).norm()
++            << "\n  Lever arm error (m): "
++            << (mount.translation() - truth.translation()).norm()
++            << "\n  Weakest linearized standard deviation (m): "
++            << 1.0 / info.strengths(2) << '\n';
++}
++}  // namespace
++
++int main() {
++  namespace scenarios = imu_scenarios;
++  run("Vertical", scenarios::vertical());
++  run("TypicalNavigation", scenarios::typicalNavigation());
++  run("WaypointSpline", scenarios::waypointSpline());
++  std::vector<gtsam::Vector3> attitudes = {
++      {0, 0, 0},         {0.2, -0.3, 0.4}, {-0.3, 0.2, -0.5}, {0.1, 0.3, 0.6},
++      {0.3, -0.2, -0.3}, {-0.2, 0.1, 0.4}, {0, 0, 0}};
++  run("Rotating spline",
++      scenarios::SplineScenario(scenarios::defaultSplineWaypoints(), attitudes,
++                                scenarios::kSplinePathDuration));
++  // Same rank need not imply comparable precision.
++  for (auto& attitude : attitudes) attitude *= 0.05;
++  run("Weak rotation",
++      scenarios::SplineScenario(scenarios::defaultSplineWaypoints(), attitudes,
++                                scenarios::kSplinePathDuration));
++}
 --- gtsam-no-tbb-4.3.0.orig/gtsam_unstable/examples/EqVIOFilterExample.cpp
 +++ /dev/null
 @@ -1,231 +0,0 @@
@@ -109939,11 +110040,45 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}
 --- gtsam-no-tbb-4.3.0.orig/gtsam_unstable/examples/README.md
 +++ gtsam-no-tbb-4.3.0/gtsam_unstable/examples/README.md
-@@ -2,3 +2,4 @@ This directory contains a number of exam
+@@ -2,3 +2,38 @@ This directory contains a number of exam
  
  FixedLagSmootherExample: a 2D Pose SLAM example fusing measurements from multiple odometry-type sensors
  ConcurrentFilteringAndSmoothingExample: a 2D Pose SLAM example demonstrating the Concurrent Filtering and Smoothing architecture
 +TGEqFScenarioExample, TFGInEKFScenarioExample, MEKFScenarioExample: biased inertial navigation with optional position, DVL and depth aiding on a simulated trajectory chosen with --scenario (Vertical, TypicalNavigation or WaypointSpline), using the TG-EqF, TFG-InEKF and MEKF filters respectively. They share the simulation and CSV logging in scenario_harness/.
++
++### DvlCalibrationExample
++
++The example uses the reusable `gtsam::DvlCalibrationFactor` from
++`<gtsam_unstable/navigation/DvlCalibrationFactor.h>`. Link against `gtsam_unstable`
++to use it without the scenario harness.
++
++Can a trajectory identify the pose of a bottom-track Doppler velocity log
++(DVL) relative to the IMU? Build with `GTSAM_BUILD_UNSTABLE=ON` and run:
++
++```sh
++cmake --build build --target DvlCalibrationExample
++./build/gtsam_unstable/examples/DvlCalibrationExample
++```
++
++The example fits a single `body_T_dvl = (R, r)` to 150 synchronized samples at
++5 Hz. The IMU frame is the body frame. Given independent reference velocity
++`v` at its origin and angular rate `w`, both expressed in body axes, the
++predicted DVL velocity is `R.transpose() * (v + w.cross(r))`. Only the DVL
++is noisy (0.01 m/s per axis). Raw IMU samples alone do not provide `v`.
++
++The example projects the whitened lever-arm Jacobian off the rotation
++Jacobian's column space before computing singular values. This removes
++changes that a small rotation adjustment can explain. No prior or solver
++damping enters this diagnostic. The reported ranks describe the local fit.
++
++- With no rotation, even a curved translation cannot identify the lever arm.
++- With yaw alone, the vertical lever arm remains unobservable.
++- Compare the last two runs. Scaling the attitude waypoints down to 5%
++  preserves full rank but increases the worst linearized standard deviation
++  (reciprocal smallest strength, in metres). A weak axis has arbitrary sign.
++
++These uncertainties assume exact reference motion, synchronization and known
++scale. They do not cover gyro bias, time offset or water-relative velocity.
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam_unstable/examples/TFGInEKFScenarioExample.cpp
 @@ -0,0 +1,142 @@
@@ -111505,6 +111640,55 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  if (choice == "predictive" || choice == "all")
 +    run("Predictive sampling", PredictiveSampling(), Matrix2::Identity());
 +}
+--- /dev/null
++++ gtsam-no-tbb-4.3.0/gtsam_unstable/examples/scenario_harness/DvlCalibration.h
+@@ -0,0 +1,46 @@
++/// @file DvlCalibration.h
++/// Local identifiability of a bottom-track DVL mount given body twists.
++#pragma once
++
++#include <gtsam/base/Matrix.h>
++
++#include <Eigen/SVD>
++#include <limits>
++#include <stdexcept>
++
++namespace imu_scenarios {
++
++/// Local diagnostics for a whitened, single-mount graph without priors.
++struct MountExcitation {
++  Eigen::Index rotationRank;
++  Eigen::Index translationRank;
++  gtsam::Vector3 strengths;    ///< Singular values in inverse metres.
++  gtsam::Vector3 weakestAxis;  ///< In DVL axes, arbitrary sign if unique.
++};
++
++/// Remove translation effects that a change of mounting angle can mimic.
++/// Project the whitened Jacobian directly to avoid squaring its condition
++/// number. Rank is numerical only, not an application accuracy threshold.
++inline MountExcitation mountExcitation(const gtsam::Matrix& jacobian) {
++  using gtsam::Matrix;
++  using gtsam::Vector3;
++  if (jacobian.cols() != 6 || jacobian.rows() < 3 || !jacobian.allFinite()) {
++    throw std::invalid_argument("Expected a finite, stacked DVL pose Jacobian");
++  }
++  const Eigen::JacobiSVD<Matrix> rotation(jacobian.leftCols<3>(),
++                                          Eigen::ComputeThinU);
++  const auto basis = rotation.matrixU().leftCols(rotation.rank());
++  const auto translation = jacobian.rightCols<3>();
++  const Matrix projected =
++      translation - basis * (basis.transpose() * translation);
++  const Eigen::JacobiSVD<Matrix> svd(projected, Eigen::ComputeFullV);
++  // Scale against the original block even if projection removed all signal.
++  const double tolerance = std::numeric_limits<double>::epsilon() *
++                           static_cast<double>(jacobian.rows()) *
++                           translation.norm();
++  const Vector3 strengths = svd.singularValues();
++  return {rotation.rank(), (strengths.array() > tolerance).count(), strengths,
++          svd.matrixV().col(2)};
++}
++
++}  // namespace imu_scenarios
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam_unstable/examples/scenario_harness/FilterScenarioRunner.h
 @@ -0,0 +1,131 @@
@@ -113084,6 +113268,105 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +int main() {
 +  TestResult tr;
 +  return TestRegistry::runAllTests(tr);
++}
+--- /dev/null
++++ gtsam-no-tbb-4.3.0/gtsam_unstable/examples/scenario_harness/tests/testDvlCalibration.cpp
+@@ -0,0 +1,96 @@
++/// @file testDvlCalibration.cpp
++/// Check DVL mounting excitation and noise-free recovery.
++#include <CppUnitLite/TestHarness.h>
++#include <gtsam/base/Testable.h>
++#include <gtsam/nonlinear/LevenbergMarquardtOptimizer.h>
++#include <gtsam_unstable/examples/scenario_harness/DvlCalibration.h>
++#include <gtsam_unstable/navigation/DvlCalibrationFactor.h>
++
++namespace dvl_calibration {
++using gtsam::assert_equal;
++using gtsam::DvlCalibrationFactor;
++using gtsam::Key;
++using gtsam::LevenbergMarquardtOptimizer;
++using gtsam::Matrix;
++using gtsam::NonlinearFactorGraph;
++using gtsam::Point3;
++using gtsam::Pose3;
++using gtsam::Rot3;
++using gtsam::Values;
++using gtsam::Vector3;
++using gtsam::Vector6;
++using imu_scenarios::mountExcitation;
++
++constexpr Key kMount = 0;
++
++// A yaw-only mission cannot distinguish mounts separated along body z.
++TEST(DvlCalibration, YawOnly) {
++  const Pose3 mount(Rot3::Rx(0.6), Point3(0.5, 0, 0));
++  Matrix stacked(9, 6);
++  for (int k = 0; k < 3; ++k) {
++    const DvlCalibrationFactor factor(kMount, Vector3(2, 0, 0),
++                                      Vector3(0, 0, k - 1), Vector3::Zero(),
++                                      gtsam::noiseModel::Unit::Create(3));
++    Matrix block;
++    factor.evaluateError(mount, &block);
++    stacked.middleRows<3>(3 * static_cast<Eigen::Index>(k)) = block;
++  }
++  const auto info = mountExcitation(stacked);
++  CHECK(info.translationRank == 2);
++  CHECK(std::abs(mount.rotation().rotate(info.weakestAxis).z()) > 1 - 1e-10);
++}
++
++// Full translation rank alone is misleading when rotation mimics translation.
++TEST(DvlCalibration, CoupledMotion) {
++  Matrix stacked(9, 6);
++  for (int k = 0; k < 3; ++k) {
++    const Vector3 axis = Vector3::Unit(k);
++    const DvlCalibrationFactor factor(kMount, axis, axis, Vector3::Zero(),
++                                      gtsam::noiseModel::Unit::Create(3));
++    Matrix block;
++    factor.evaluateError(Pose3(), &block);
++    stacked.middleRows<3>(3 * static_cast<Eigen::Index>(k)) = block;
++  }
++  const auto info = mountExcitation(stacked);
++  CHECK(info.rotationRank == 3);
++  CHECK(info.translationRank == 0);
++}
++
++// Reducing angular rates preserves rank but degrades lever arm precision.
++TEST(DvlCalibration, WeakRotation) {
++  Matrix stacked = Matrix::Zero(6, 6);
++  stacked.topLeftCorner<3, 3>().setIdentity();
++  stacked.bottomRightCorner<3, 3>() = Vector3(100, 50, 10).asDiagonal();
++  const auto strong = mountExcitation(stacked);
++  stacked.rightCols<3>() *= 0.05;
++  const auto weak = mountExcitation(stacked);
++  CHECK(strong.translationRank == 3);
++  CHECK(weak.translationRank == 3);
++  DOUBLES_EQUAL(20.0, strong.strengths.z() / weak.strengths.z(), 1e-10);
++}
++
++// Independent angular and linear motion recovers a nontrivial mount.
++TEST(DvlCalibration, Recovery) {
++  const Pose3 truth(Rot3::RzRyRx(0.2, -0.1, 0.3), Point3(0.4, 0.2, -0.1));
++  NonlinearFactorGraph graph;
++  for (int k = 0; k < 6; ++k) {
++    const Vector6 twist = Vector6::Unit(k);
++    const Vector3 measurement = truth.inverse().Adjoint(twist).tail<3>();
++    graph.emplace_shared<DvlCalibrationFactor>(
++        kMount, twist.tail<3>(), twist.head<3>(), measurement,
++        gtsam::noiseModel::Unit::Create(3));
++  }
++  Values initial;
++  initial.insert(kMount, Pose3());
++  const auto fit = LevenbergMarquardtOptimizer(graph, initial).optimize();
++  const auto info = mountExcitation(graph.linearize(fit)->jacobian().first);
++  CHECK(info.rotationRank == 3);
++  CHECK(info.translationRank == 3);
++  EXPECT(assert_equal(truth, fit.at<Pose3>(kMount), 1e-7));
++}
++}  // namespace dvl_calibration
++
++int main() {
++  TestResult result;
++  return TestRegistry::runAllTests(result);
 +}
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam_unstable/examples/scenario_harness/tests/testInitialCovariance.cpp
@@ -115020,6 +115303,73 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  }
  
  #endif  // GTSAM_ALLOW_DEPRECATED_SINCE_V43
+--- /dev/null
++++ gtsam-no-tbb-4.3.0/gtsam_unstable/navigation/DvlCalibrationFactor.cpp
+@@ -0,0 +1,29 @@
++/// @file DvlCalibrationFactor.cpp
++#include <gtsam_unstable/navigation/DvlCalibrationFactor.h>
++
++namespace gtsam {
++
++DvlCalibrationFactor::DvlCalibrationFactor(Key key, const Vector3& velocity,
++                                           const Vector3& omega,
++                                           const Vector3& measured,
++                                           const SharedNoiseModel& model)
++    : Base(model, key),
++      velocity_(velocity),
++      omega_(omega),
++      measured_(measured) {}
++
++Vector3 DvlCalibrationFactor::evaluateError(const Pose3& mount,
++                                            OptionalMatrixType H) const {
++  const auto& rotation = mount.rotation();
++  const Vector3 predicted =
++      rotation.unrotate(velocity_ + omega_.cross(mount.translation()));
++  if (H) {
++    // Pose3 right perturbations express both blocks in sensor axes.
++    H->resize(3, 6);
++    H->leftCols<3>() = skewSymmetric(predicted);
++    H->rightCols<3>() = skewSymmetric(rotation.unrotate(omega_));
++  }
++  return predicted - measured_;
++}
++
++}  // namespace gtsam
+--- /dev/null
++++ gtsam-no-tbb-4.3.0/gtsam_unstable/navigation/DvlCalibrationFactor.h
+@@ -0,0 +1,32 @@
++/// @file DvlCalibrationFactor.h
++/// Bottom-track DVL extrinsic calibration from known body motion.
++#pragma once
++
++#include <gtsam/geometry/Pose3.h>
++#include <gtsam/nonlinear/NoiseModelFactorN.h>
++#include <gtsam/nonlinear/NonlinearFactor.h>
++#include <gtsam_unstable/dllexport.h>
++
++namespace gtsam {
++
++/// Fit body_T_dvl from synchronized, independently known body twists.
++/// The measurement is bottom-relative sensor velocity in DVL axes (m/s).
++/// The noise model describes the three velocity residuals in those axes.
++class GTSAM_UNSTABLE_EXPORT DvlCalibrationFactor
++    : public NoiseModelFactorT<Vector3, Pose3> {
++  using Base = NoiseModelFactorT<Vector3, Pose3>;
++  Vector3 velocity_, omega_, measured_;
++
++ public:
++  using Base::evaluateError;
++
++  /// Supply velocity at the body origin (m/s) and angular rate (rad/s),
++  /// both expressed in body axes.
++  DvlCalibrationFactor(Key key, const Vector3& velocity, const Vector3& omega,
++                       const Vector3& measured, const SharedNoiseModel& model);
++
++  /// Predicted minus measured velocity, with optional 3-by-6 pose Jacobian.
++  Vector3 evaluateError(const Pose3& mount, OptionalMatrixType H) const override;
++};
++
++}  // namespace gtsam
 --- gtsam-no-tbb-4.3.0.orig/gtsam_unstable/navigation/EqVIOCommon.h
 +++ /dev/null
 @@ -1,242 +0,0 @@
@@ -122411,6 +122761,57 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +
 +}  // namespace eqvio
 +}  // namespace gtsam
+--- /dev/null
++++ gtsam-no-tbb-4.3.0/gtsam_unstable/navigation/tests/testDvlCalibrationFactor.cpp
+@@ -0,0 +1,48 @@
++/// @file testDvlCalibrationFactor.cpp
++/// Check the lever-arm convention and analytic pose Jacobian.
++#include <CppUnitLite/TestHarness.h>
++#include <gtsam/base/Testable.h>
++#include <gtsam/base/numericalDerivative.h>
++#include <gtsam_unstable/navigation/DvlCalibrationFactor.h>
++
++namespace dvl_calibration {
++using gtsam::assert_equal;
++using gtsam::DvlCalibrationFactor;
++using gtsam::Key;
++using gtsam::Matrix;
++using gtsam::numericalDerivative11;
++using gtsam::Point3;
++using gtsam::Pose3;
++using gtsam::Rot3;
++using gtsam::Vector3;
++
++constexpr Key kMount = 0;
++
++// Positive yaw at a forward sensor produces positive body-y velocity.
++TEST(DvlCalibrationFactor, LeverArmSign) {
++  const DvlCalibrationFactor factor(kMount, Vector3(2, 0, 0),
++                                    Vector3(0, 0, 0.4), Vector3(2, 0.2, 0),
++                                    gtsam::noiseModel::Unit::Create(3));
++  const Pose3 mount(Rot3(), Point3(0.5, 0, 0));
++  CHECK(factor.evaluateError(mount).norm() < 1e-12);
++}
++
++// Check all six right perturbations away from the identity.
++TEST(DvlCalibrationFactor, Jacobian) {
++  const DvlCalibrationFactor factor(kMount, Vector3(1, 2, -1),
++                                    Vector3(0.3, 0.1, -0.4), Vector3(2, 1, 0),
++                                    gtsam::noiseModel::Unit::Create(3));
++  const Pose3 mount(Rot3::RzRyRx(0.3, 0.5, 0.1), Point3(0.1, -0.3, 0.5));
++  Matrix analytic;
++  factor.evaluateError(mount, &analytic);
++  const auto numeric = numericalDerivative11<Vector3, Pose3>(
++      [&](const Pose3& pose) { return factor.evaluateError(pose); }, mount);
++  EXPECT(assert_equal(numeric, analytic, 1e-8));
++}
++
++}  // namespace dvl_calibration
++
++int main() {
++  TestResult result;
++  return TestRegistry::runAllTests(result);
++}
 --- gtsam-no-tbb-4.3.0.orig/gtsam_unstable/navigation/tests/testEqVIOFilter.cpp
 +++ /dev/null
 @@ -1,510 +0,0 @@
