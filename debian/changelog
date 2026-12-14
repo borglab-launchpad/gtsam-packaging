@@ -1,10 +1,77 @@
-gtsam (4.3.0-0ubuntu14~123.gbp69460b) UNRELEASED; urgency=medium
+gtsam (4.3.0-0ubuntu14~124.gbp682fcf) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @682fcf065abf370a4c6e1bca62cca63c3c877aac **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @69460b514fcf3b8921dfa9019c7fc953598a3dc4 **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Mon, 14 Dec 2026 06:39:33 +0000
+  [ Varun Agrawal ]
+  * Update prune to limit number of hypotheses to N
+  * Update hybrid smoother conditonals based on fixed values
+  * Remove unused macro guard
+  * Formatting
+  * Fix clang-tidy errors
+  * Address performance issues in HybridConditional::restrict
+  * Handle older discrete conditionals in pruning
+  * Performance fixes to DecisionTreeFactor and TableFactor
+  * Update prune to first remove dead modes and then prune
+  * Add new policy option to warn if there are ties in the hypotheses when pruning
+  * Update wrapper
+  * Use kNoCap to be consistent across DecisionTreeFactor
+  * Call checkPruneTies within DiscreteConditional::prune instead of a separate step
+  * Add more pruning tests
+  * Wrap HybridBayesTree::prune
+  * Revert "Update prune to first remove dead modes and then prune"
+  * Update clang-tidy rules
+  * Revert "Update clang-tidy rules"
+  * Update clang-tidy rules
+  * Revert "Update clang-tidy rules"
+  * Fix hybrid conditional construction in `restrict`
+  * fix comment styles for non-external APIs
+  * Capture by reference to vastly reduce the copies in `linearize`
+  * Fix HybridGaussianConditional::allFrontalsGiven to correctly check frontals against given values
+  * Print factor type without shared_ptr in the name string
+  * Add namespace for test
+  * Kill unused (and expensive) line in restrict
+  * Skip labels in DecsisionTree::restrict that the tree doesn't have
+  * New MergeBranches method used when a branch is newly created and already merged
+  * Use TBB to parallelize hybrid elimination
+  * Add check for empty tree within restrict
+  * Add branch number check to MergeBranches similar to Update
+  * Add check for fixedValues being in frontals
+  * New parallelMap in DecisionTree for parallel operations
+  * Enforce one slot per leaf for std::vector<bool>
+  * Add null factor checks
+  * Update code quality rules to match existing code conventions
+  * Revert "Update code quality rules to match existing code conventions"
+  * Fix docstring and divider format
+  * Add more documentation and comments to make changes easier to understand
+  * rename eliminationProduct to collectLiveProductFactor to explain the purpose better
+  * Convert docstrings to multiline comments
+
+  [ Frank Dellaert ]
+  * Compute pruning marginals in one pass over the joint table
+  * Skip pruned hybrid products and reuse repeated Hessian contributions
+  * Prune hybrid updates from the joint and its retained assignments
+  * Use Eigen and iterator index types in sparse hybrid updates
+  * Recommend the changed-line Clang-Tidy check before pushing C++ changes
+  * Apply the benchmark Clang-Tidy exceptions to unstable timing
+  * Handle empty dual problems and stop solver tests on missing cliques
+  * Compute COLAMD from the graph when no variable index is supplied
+  * Check optional iSAM2 state and register new smart factor keys in the example
+  * Use integer time steps, safe dimensions and checked gradients in examples
+  * Add braces to example conditionals and loops flagged by Clang-Tidy
+  * Use native key and counter types and remove legacy casts in examples
+  * Fix Bugprone findings across GTSAM, tests and benchmarks
+  * Resolve Clang Analyzer ownership findings in traversal, CHOLMOD and dataset parsing
+  * Remove the redundant namespace around IMU test macros
+  * Use native result types and Eigen indices for the remaining google-runtime-int findings
+  * Warm Windows PR sccache on develop and keep Boost coverage nightly
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Mon, 14 Dec 2026 19:43:15 +0000
 
 gtsam (4.3.0-0ubuntu14~122.gbp97c848) resolute; urgency=medium
 
