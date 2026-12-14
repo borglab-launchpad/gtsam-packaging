@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Borglab Builder <borglab.launchpad@gmail.com>
-Date: Dec, 14 2026 06:37:05 +0000
+Date: Dec, 14 2026 12:28:47 +0000
 Subject: [PATCH] <short summary of the patch>
 
 TODO: Put a short summary on the line above and replace this paragraph
@@ -61577,7 +61577,35 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      throw std::runtime_error("Constraint::error not implemented");
 --- gtsam-no-tbb-4.3.0.orig/gtsam/discrete/DecisionTree-inl.h
 +++ gtsam-no-tbb-4.3.0/gtsam/discrete/DecisionTree-inl.h
-@@ -192,7 +192,8 @@ namespace gtsam {
+@@ -19,9 +19,11 @@
+ 
+ #pragma once
+ 
++#include <gtsam/config.h>  // for GTSAM_USE_TBB
+ #include <gtsam/discrete/DecisionTree.h>
+ 
+ #include <cassert>
++#include <exception>
+ #include <fstream>
+ #include <iterator>
+ #include <map>
+@@ -30,8 +32,15 @@
+ #include <sstream>
+ #include <stdexcept>
+ #include <string>
++#include <type_traits>
++#include <utility>
+ #include <vector>
+ 
++#ifdef GTSAM_USE_TBB
++#include <tbb/blocked_range.h>
++#include <tbb/parallel_for.h>
++#endif
++
+ #if defined(__APPLE__)
+ #include <TargetConditionals.h>  // for TARGET_OS_IPHONE in DecisionTree::dot()
+ #endif
+@@ -192,7 +201,8 @@ namespace gtsam {
      /**
       * @brief Merge branches with equal leaf values for every choice node in a
       * decision tree. If all branches are the same (i.e. have the same leaf
@@ -61587,7 +61615,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
       *
       * This function applies the branch merging (if enabled) recursively on the
       * decision tree represented by the root node passed in as the argument. It
-@@ -220,6 +221,12 @@ namespace gtsam {
+@@ -220,6 +230,12 @@ namespace gtsam {
          f->push_back(Unique(branch));
        }
  
@@ -61600,21 +61628,214 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
        // If all the branches are the same, we can merge them into one
        if (f->allSame_) {
          assert(f->branches().size() > 0);
+@@ -230,6 +246,18 @@ namespace gtsam {
+       return f;
+     }
+ 
++    /**
++     * Merge a just-built node whose branches are already merged, as when a
++     * tree is built bottom-up. Unlike Unique, it does not revisit the
++     * branches, so building a tree this way stays linear in its size.
++     */
++    static NodePtr MergeBranches(const std::shared_ptr<Choice>& f) {
++      // Same order as in Unique: allSame_ is meaningless with one branch.
++      assert(f->nrChoices() > 0);
++      if (f->nrChoices() == 1 || f->allSame_) return f->branches_[0];
++      return f;
++    }
++
+     #else
+ 
+     static NodePtr Unique(const NodePtr& node) {
+@@ -237,6 +265,10 @@ namespace gtsam {
+       return node;
+     }
+ 
++    static NodePtr MergeBranches(const std::shared_ptr<Choice>& f) {
++      return f;
++    }
++
+     #endif
+     bool isLeaf() const override { return false; }
+ 
+@@ -419,14 +451,14 @@ namespace gtsam {
+     /// apply unary operator.
+     NodePtr apply(const Unary& op) const override {
+       auto r = std::make_shared<Choice>(label_, *this, op);
+-      return Unique(r);
++      return MergeBranches(r);
+     }
+ 
+     /// Apply unary operator with assignment
+     NodePtr apply(const UnaryAssignment& op,
+                   const Assignment<L>& assignment) const override {
+       auto r = std::make_shared<Choice>(label_, *this, op, assignment);
+-      return Unique(r);
++      return MergeBranches(r);
+     }
+ 
+     // Apply binary operator "h = f op g" on Choice node
+@@ -443,13 +475,13 @@ namespace gtsam {
+       auto h = std::make_shared<Choice>(label(), nrChoices());
+       for (auto&& branch : branches_)
+         h->push_back(fL.apply_f_op_g(*branch, op));
+-      return Unique(h);
++      return MergeBranches(h);
+     }
+ 
+     // If second argument of binary op is Choice, call constructor
+     NodePtr apply_g_op_fC(const Choice& fC, const Binary& op) const override {
+       auto h = std::make_shared<Choice>(fC, *this, op);
+-      return Unique(h);
++      return MergeBranches(h);
+     }
+ 
+     // If second argument of binary op is Leaf
+@@ -458,7 +490,7 @@ namespace gtsam {
+       auto h = std::make_shared<Choice>(label(), nrChoices());
+       for (auto&& branch : branches_)
+         h->push_back(branch->apply_f_op_g(gL, op));
+-      return Unique(h);
++      return MergeBranches(h);
+     }
+ 
+     /** choose a branch, recursively */
+@@ -471,7 +503,7 @@ namespace gtsam {
+         r->push_back(branch->choose(label, index));
+       }
+ 
+-      return Unique(r);
++      return MergeBranches(r);
+     }
+ 
+    private:
+@@ -765,7 +797,7 @@ namespace gtsam {
+       newChoice->push_back(convertFrom<X>(branch, Y_of_X));
+     }
+ 
+-    return Choice::Unique(newChoice);
++    return Choice::MergeBranches(newChoice);
+   }
+ 
+   /****************************************************************************/
+@@ -947,6 +979,51 @@ namespace gtsam {
+     return x0;
+   }
+ 
++  /* ************************************************************************ */
++  template <typename L, typename Y>
++  template <typename Func>
++  auto DecisionTree<L, Y>::parallelMap(
++      Func&& func, [[maybe_unused]] size_t minLeaves,
++      [[maybe_unused]] size_t grainSize) const {
++    using Z = std::decay_t<std::invoke_result_t<Func, const Y&>>;
++    if (!root_) return DecisionTree<L, Z>();
++#ifdef GTSAM_USE_TBB
++    std::vector<const Y*> leaves;
++    visit([&](const Y& leaf) { leaves.push_back(&leaf); });
++    if (leaves.size() >= minLeaves) {
++      // Enforce one slot per leaf: std::vector<bool> would pack neighbouring
++      // results into one word, so threads writing different leaves could race.
++      auto results = std::make_unique<Z[]>(leaves.size());
++      // Keep every leaf's exception and rethrow the one a sequential
++      // conversion would have thrown first, so it does not depend on timing.
++      std::vector<std::exception_ptr> errors(leaves.size());
++      {
++        TbbOpenMPMixedScope threadLimiter;  // Limits OpenMP threads under TBB
++        tbb::parallel_for(
++            tbb::blocked_range<size_t>(0, leaves.size(), grainSize),
++            [&](const tbb::blocked_range<size_t>& range) {
++              for (size_t i = range.begin(); i != range.end(); ++i) {
++                try {
++                  results[i] = func(*leaves[i]);
++                } catch (...) {
++                  errors[i] = std::current_exception();
++                }
++              }
++            });
++      }
++      for (const auto& error : errors) {
++        if (error) std::rethrow_exception(error);
++      }
++      // The converting constructor visits leaves in the same depth-first
++      // order as visit, so each result goes back to the leaf it came from.
++      size_t next = 0;
++      return DecisionTree<L, Z>(
++          *this, [&](const Y&) { return std::move(results[next++]); });
++    }
++#endif
++    return DecisionTree<L, Z>(*this, func);
++  }
++
+   /****************************************************************************/
+   /**
+    * Get (partial) labels by performing a visit.
+--- gtsam-no-tbb-4.3.0.orig/gtsam/discrete/DecisionTree.h
++++ gtsam-no-tbb-4.3.0/gtsam/discrete/DecisionTree.h
+@@ -367,6 +367,28 @@ namespace gtsam {
+     template <typename Func, typename X>
+     X fold(Func f, X x0) const;
+ 
++    /**
++     * @brief Build a tree with the same structure whose leaves are
++     * func(leaf), calling func on several leaves in parallel when GTSAM is
++     * built with TBB.
++     *
++     * Use this when func is expensive.
++     * Small trees are converted sequentially, since threads would cost more
++     * than they save there. If func throws, the exception thrown is the one
++     * from the first leaf in depth-first order, as in a sequential conversion.
++     *
++     * @param func Thread-safe function from a leaf value to the new leaf
++     * value, whose result type must be default-constructible.
++     * @param minLeaves Fewest leaves for which to use threads.
++     * @param grainSize Number of leaves each thread takes at a time.
++     *
++     * Example:
++     *   auto doubled = tree.parallelMap([](int y) { return 2 * y; });
++     */
++    template <typename Func>
++    auto parallelMap(Func&& func, size_t minLeaves = 64,
++                     size_t grainSize = 16) const;
++
+     /** Retrieve all unique labels as a set. */
+     std::set<L> labels() const;
+ 
+@@ -393,10 +415,16 @@ namespace gtsam {
+       return DecisionTree(newRoot);
+     }
+ 
+-    /** Choose multiple values. */
++    /// Choose multiple values, ignoring labels the tree does not contain.
+     DecisionTree restrict(const Assignment<L>& assignment) const {
++      // labels() needs a root, and an empty assignment changes nothing.
++      if (!root_ || assignment.empty()) return *this;
++      // Each choose call rebuilds the tree, so skip labels it would not find.
+       NodePtr newRoot = root_;
+-      for (const auto& [l, v] : assignment) newRoot = newRoot->choose(l, v);
++      for (const L& label : labels()) {
++        auto it = assignment.find(label);
++        if (it != assignment.end()) newRoot = newRoot->choose(label, it->second);
++      }
+       return DecisionTree(newRoot);
+     }
+ 
 --- gtsam-no-tbb-4.3.0.orig/gtsam/discrete/DecisionTreeFactor.cpp
 +++ gtsam-no-tbb-4.3.0/gtsam/discrete/DecisionTreeFactor.cpp
-@@ -24,7 +24,11 @@
+@@ -24,7 +24,12 @@
  #include <gtsam/hybrid/HybridValues.h>
  #include <gtsam/inference/Ordering.h>
  
 +#include <functional>
 +#include <limits>
++#include <optional>
 +#include <queue>
  #include <utility>
 +#include <vector>
  
  using namespace std;
  
-@@ -41,7 +45,13 @@ namespace gtsam {
+@@ -41,7 +46,13 @@ namespace gtsam {
    /* ************************************************************************ */
    DecisionTreeFactor::DecisionTreeFactor(const DiscreteConditional& c)
        : DiscreteFactor(c.keys(), c.cardinalities()),
@@ -61629,7 +61850,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
    /* ************************************************************************ */
    bool DecisionTreeFactor::equals(const DiscreteFactor& other,
-@@ -96,9 +106,10 @@ namespace gtsam {
+@@ -96,9 +107,10 @@ namespace gtsam {
    DiscreteFactor::shared_ptr DecisionTreeFactor::operator/(
        const DiscreteFactor::shared_ptr& f) const {
      if (auto tf = std::dynamic_pointer_cast<TableFactor>(f)) {
@@ -61643,7 +61864,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
      } else if (auto dtf = std::dynamic_pointer_cast<DecisionTreeFactor>(f)) {
        // If `f` is a DecisionTreeFactor, divide normally.
-@@ -233,23 +244,6 @@ namespace gtsam {
+@@ -233,23 +245,6 @@ namespace gtsam {
    }
  
    /* ************************************************************************ */
@@ -61667,7 +61888,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    std::vector<double> DecisionTreeFactor::probabilities() const {
      // Set of all keys
      KeySet allKeys(keys().begin(), keys().end());
-@@ -398,172 +392,106 @@ namespace gtsam {
+@@ -398,172 +393,246 @@ namespace gtsam {
        : DiscreteFactor(keys.indices(), keys.cardinalities()),
          AlgebraicDecisionTree<Key>(keys, table) {}
  
@@ -61724,7 +61945,78 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -        if (v_.size() > 1 && i < v_.size() - 1) std::cout << ", ";
 -      }
 -      std::cout << std::endl;
--    }
++  using WeightedValue = std::pair<double, size_t>;
++  using WeightedMinHeap =
++      std::priority_queue<WeightedValue, std::vector<WeightedValue>,
++                          std::greater<WeightedValue>>;
++
++  namespace {
++  /*
++   * Return how many assignments of the factor share the leaf at the end of
++   * `path`.
++   *
++   * `path` holds the key values chosen on the way from the root to the leaf.
++   * Any key not on the path can take every value and still reach the same
++   * leaf. For example, with binary keys A, B and C and a path that sets only
++   * A, the leaf holds the value for all 4 combinations of B and C.
++   *
++   * We loop over the factor's keys rather than the tree's keys, because the
++   * tree leaves out any key whose value never changes the result.
++   *
++   * If the count would exceed `cap`, `cap` is returned instead, so that the
++   * multiplication cannot overflow.
++   */
++  size_t nrAssignmentsCovered(const std::map<Key, size_t>& cardinalities,
++                              const Assignment<Key>& path, size_t cap) {
++    size_t nrAssignments = 1;
++    for (auto&& [key, cardinality] : cardinalities) {
++      if (path.count(key) > 0) continue;
++      nrAssignments =
++          nrAssignments > cap / cardinality ? cap : nrAssignments * cardinality;
++    }
++    return nrAssignments;
++  }
++
++  /*
++   * Build a tree over `keys[index:]` that is 1 for the first `count`
++   * assignments and 0 for the rest.
++   *
++   * Assignments are listed like the digits of a counter: `keys[index]` is the
++   * leftmost digit and the last key is the rightmost. For example, with binary
++   * keys A and B and `count` = 3, the tree is 1 for (A, B) = (0, 0), (0, 1)
++   * and (1, 0), and 0 for (1, 1).
++   *
++   * `count` must be smaller than the total number of assignments of these
++   * keys.
++   */
++  AlgebraicDecisionTree<Key> firstAssignments(const DiscreteKeys& keys,
++                                              size_t index, size_t count) {
++    if (count == 0) return AlgebraicDecisionTree<Key>(0.0);
++
++    // nrRest is the number of assignments of the keys after keys[index]. We
++    // stop counting once it exceeds count, since any larger value gives the
++    // same result below.
++    size_t nrRest = 1;
++    for (size_t j = index + 1; j < keys.size(); ++j) {
++      nrRest =
++          nrRest > count / keys[j].second ? count + 1 : nrRest * keys[j].second;
++    }
++
++    // For keys[index], every value below q is kept with all assignments of
++    // the later keys. Value q is kept only with the first `remainder` of
++    // those assignments, and values above q are not kept.
++    const DiscreteKey& key = keys[index];
++    const size_t q = count / nrRest, remainder = count % nrRest;
++    std::vector<double> below(key.second, 0.0);
++    std::fill_n(below.begin(), q, 1.0);
++
++    AlgebraicDecisionTree<Key> indicator({key}, below);
++    if (remainder > 0) {
++      std::vector<double> atQ(key.second, 0.0);
++      atQ[q] = 1.0;
++      indicator = indicator + AlgebraicDecisionTree<Key>({key}, atQ) *
++                                  firstAssignments(keys, index + 1, remainder);
+     }
 -
 -    /// Return true if heap is empty.
 -    bool empty() const { return v_.empty(); }
@@ -61732,10 +62024,9 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -    /// Return the size of the heap.
 -    size_t size() const { return v_.size(); }
 -  };
-+  using WeightedValue = std::pair<double, size_t>;
-+  using WeightedMinHeap =
-+      std::priority_queue<WeightedValue, std::vector<WeightedValue>,
-+                          std::greater<WeightedValue>>;
++    return indicator;
++  }
++  }  // namespace
  
    /* ************************************************************************ */
    double DecisionTreeFactor::computeThreshold(const size_t N) const {
@@ -61764,27 +62055,23 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -      std::set_difference(allKeys.begin(), allKeys.end(),
 -                          assignment_keys.begin(), assignment_keys.end(),
 -                          std::back_inserter(diff));
+-
+-      // Compute the total number of assignments in the (pruned) subtree
+-      size_t nrAssignments = 1;
+-      for (auto&& k : diff) {
+-        nrAssignments *= cardinalities_.at(k);
+-      }
 +    auto op = [&](const Assignment<Key>& a, double p) {
 +      // A full min_heap only takes values above its smallest one.
 +      if (nrMissing == 0 && p <= min_heap.top().first) return p;
  
--      // Compute the total number of assignments in the (pruned) subtree
-+      // A leaf covers every assignment of the keys missing from its path.
-+      // Iterate over the factor's keys rather than the tree's labels():
-+      // merging drops keys the values don't depend on from the tree,
-+      // but each leaf still stands for all of their assignments.
-+      // Counts beyond N don't change the threshold, so saturate at N before
-+      // multiplying to keep the count from overflowing.
-       size_t nrAssignments = 1;
--      for (auto&& k : diff) {
--        nrAssignments *= cardinalities_.at(k);
--      }
--
 -      // If min-heap is empty, fill it initially.
 -      // This is because there is nothing at the top.
 -      if (min_heap.empty()) {
 -        min_heap.push(p, std::min(nrAssignments, N));
--
++      // Counts beyond N don't change the threshold, so saturate at N.
++      const size_t nrAssignments = nrAssignmentsCovered(cardinalities_, a, N);
+ 
 -      } else {
 -        for (size_t i = 0; i < std::min(nrAssignments, N); ++i) {
 -          // If p is larger than the smallest element,
@@ -61801,13 +62088,6 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -            break;
 -          }
 -        }
-+      for (auto&& [key, cardinality] : cardinalities_) {
-+        if (a.count(key) > 0) continue;
-+        nrAssignments = nrAssignments > N / cardinality
-+                            ? N
-+                            : nrAssignments * cardinality;
-+      }
-+
 +      min_heap.emplace(p, nrAssignments);
 +      if (nrAssignments < nrMissing) {
 +        nrMissing -= nrAssignments;
@@ -61842,8 +62122,10 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
    /* ************************************************************************ */
 -  DecisionTreeFactor DecisionTreeFactor::prune(size_t maxNrAssignments) const {
--    const size_t N = maxNrAssignments;
--
++  bool DecisionTreeFactor::pruneBreaksTies(size_t maxNrAssignments) const {
+     const size_t N = maxNrAssignments;
++    const double threshold = computeThreshold(N);
+ 
 -    double threshold = computeThreshold(N);
 -
 -    // Now threshold the decision tree
@@ -61855,8 +62137,31 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -      // Hence we check for 0.0 explicitly.
 -      if (fpEqual(value, 0.0, 1e-12)) {
 -        return 0.0;
--      }
--
++    // A threshold of 0 means at most N assignments are positive, and N = 0
++    // gives an infinite threshold that drops everything: no choice either way.
++    if (threshold <= 0.0 || N == 0) return false;
++
++    // At least N assignments are at or above the N-th largest value, and ties
++    // break if more than N are. Each leaf's count saturates at
++    // std::numeric_limits<size_t>::max() rather than at N, so one leaf covering
++    // more than N assignments is caught, and it is compared with the room left
++    // before adding, so the sum cannot overflow.
++    constexpr size_t kNoCap = std::numeric_limits<size_t>::max();
++    size_t nrAtOrAbove = 0;
++    bool exceedsN = false;
++    this->visitWith([&](const Assignment<Key>& path, const double& value) {
++      if (exceedsN || value < threshold) return;
++      const size_t nrAssignments =
++          nrAssignmentsCovered(cardinalities_, path, kNoCap);
++      if (nrAssignments > N - nrAtOrAbove) {
++        exceedsN = true;
++      } else {
++        nrAtOrAbove += nrAssignments;
+       }
++    });
++    return exceedsN;
++  }
+ 
 -      // Check if value is less than the threshold and
 -      // we haven't exceeded the maximum number of leaves.
 -      // TODO(Varun): Bug since we can have a case where we need to prune higher
@@ -61868,23 +62173,76 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -      } else {
 -        total += 1;
 -        return value;
--      }
++  /* ************************************************************************ */
 +  DiscreteFactor::shared_ptr DecisionTreeFactor::prune(
 +      size_t maxNrAssignments) const {
-+    // Keep every value at or above the N-th largest one. We don't stop after N
-+    // kept values: leaves are visited in tree order, not value order, so a cap
-+    // would drop larger values that come later. Values tied with the threshold
-+    // are all kept, so more than N assignments can survive.
-+    const double threshold = computeThreshold(maxNrAssignments);
-+    auto thresholdFunc = [threshold](const double& value) {
-+      return value < threshold ? 0.0 : value;
-     };
-     DecisionTree<Key, double> thresholded(*this, thresholdFunc);
++    const size_t N = maxNrAssignments;
++    const double threshold = computeThreshold(N);
++
++    // A threshold of 0 means fewer than N assignments have a positive value,
++    // so there is nothing to prune.
++    if (threshold <= 0.0) return std::make_shared<DecisionTreeFactor>(*this);
++
++    // Every assignment with a value above the threshold is kept. There are
++    // fewer than N of them, because the threshold is the N-th largest value.
++    // The remaining nrTiesToKeep places go to assignments whose value equals
++    // the threshold. Limiting these is what stops a factor whose values are
++    // all equal from being kept in full.
++    constexpr size_t kNoCap = std::numeric_limits<size_t>::max();
++    size_t nrTiesToKeep = N;
++    this->visitWith([&](const Assignment<Key>& path, const double& value) {
++      if (value > threshold)
++        nrTiesToKeep -= nrAssignmentsCovered(cardinalities_, path, kNoCap);
++    });
++
++    // Walk the leaves in tree order and keep leaves equal to the threshold
++    // until nrTiesToKeep places are used. One leaf can hold the value for many
++    // assignments. If such a leaf has more assignments than places left, we
++    // set it to 0 here and add back just enough of its assignments below.
++    std::optional<Assignment<Key>> splitPath;
++    size_t nrSplitKept = 0;
++    AlgebraicDecisionTree<Key> pruned = this->apply(
++        [&](const Assignment<Key>& path, const double& value) -> double {
++          if (value > threshold) return value;
++          if (value < threshold || nrTiesToKeep == 0) return 0.0;
++          const size_t nrAssignments =
++              nrAssignmentsCovered(cardinalities_, path, kNoCap);
++          if (nrAssignments <= nrTiesToKeep) {
++            nrTiesToKeep -= nrAssignments;
++            return value;
++          }
++          splitPath = path;
++          nrSplitKept = nrTiesToKeep;
++          nrTiesToKeep = 0;
++          return 0.0;
++        });
++
++    // Add back nrSplitKept of that leaf's assignments. The leaf's assignments
++    // are those matching splitPath, with any values for the keys not on the
++    // path. We keep the first nrSplitKept of them, listing the missing keys in
++    // increasing key order.
++    if (splitPath) {
++      AlgebraicDecisionTree<Key> split(threshold);
++      DiscreteKeys missingKeys;
++      for (auto&& [key, cardinality] : cardinalities_) {
++        auto it = splitPath->find(key);
++        if (it == splitPath->end()) {
++          missingKeys.emplace_back(key, cardinality);
++          continue;
++        }
++        std::vector<double> oneHot(cardinality, 0.0);
++        oneHot[it->second] = 1.0;
++        split =
++            split * AlgebraicDecisionTree<Key>({{key, cardinality}}, oneHot);
+       }
+-    };
+-    DecisionTree<Key, double> thresholded(*this, thresholdFunc);
++      pruned = pruned + split * firstAssignments(missingKeys, 0, nrSplitKept);
++    }
  
-     // Create pruned decision tree factor and return.
+-    // Create pruned decision tree factor and return.
 -    return DecisionTreeFactor(this->discreteKeys(), thresholded);
-+    return std::make_shared<DecisionTreeFactor>(this->discreteKeys(),
-+                                                thresholded);
++    return std::make_shared<DecisionTreeFactor>(this->discreteKeys(), pruned);
    }
  
  /* ************************************************************************ */
@@ -61924,7 +62282,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      static double safe_div(const double& a, const double& b);
  
      /**
-@@ -266,20 +269,19 @@ namespace gtsam {
+@@ -266,42 +269,44 @@ namespace gtsam {
       */
      shared_ptr combine(const Ordering& keys, Binary op) const;
  
@@ -61952,14 +62310,20 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
       */
      double computeThreshold(const size_t N) const;
  
-@@ -287,21 +289,20 @@ namespace gtsam {
-      * @brief Prune the decision tree of discrete variables.
+     /**
+-     * @brief Prune the decision tree of discrete variables.
++     * @brief Keep the `maxNrAssignments` assignments with the largest values
++     * and set all others to 0.
       *
-      * Pruning will set the leaves to be "pruned" to 0 indicating a 0
+-     * Pruning will set the leaves to be "pruned" to 0 indicating a 0
 -     * probability. An assignment is pruned if it is not in the top
 -     * `maxNrAssignments` values.
-+     * probability. An assignment is pruned if its value is smaller than the
-+     * `maxNrAssignments`-th largest value, counting duplicates.
++     * The result never has more than `maxNrAssignments` nonzero assignments.
++     * When several assignments have the same value and not all of them fit,
++     * the ones that come first in the tree are kept. For example, pruning
++     * (0.2, 0.2, 0.1, 0.2, 0.3) to 3 assignments keeps 0.3 and the first two
++     * 0.2s, giving (0.2, 0.2, 0, 0, 0.3). Pruning a factor whose values are
++     * all equal to N assignments keeps N of them.
       *
 -     * A violation can occur if there are more
 -     * duplicate values than `maxNrAssignments`. A violation here is the need to
@@ -61968,11 +62332,8 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -     * with 8 assignments we have 1, 1, 1, 1, 0.8, 0.7, 0.6, 0.5), but this is
 -     * not a violation since the for `maxNrAssignments=5` the top values are (1,
 -     * 0.8).
-+     * Every assignment tied with that value is kept, so more than
-+     * `maxNrAssignments` assignments survive when ties straddle the cutoff.
-+     * For example, pruning (0.2, 0.2, 0.1, 0.2, 0.3) to 3 assignments gives
-+     * (0.2, 0.2, 0, 0.2, 0.3), and a factor whose values are all equal is not
-+     * pruned at all.
++     * TableFactor::prune keeps the same number of assignments, but when
++     * values are equal it may keep different ones.
       *
       * @param maxNrAssignments The maximum number of assignments to keep.
 -     * @return DecisionTreeFactor
@@ -61981,12 +62342,20 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -    DecisionTreeFactor prune(size_t maxNrAssignments) const;
 +    [[nodiscard]] DiscreteFactor::shared_ptr prune(
 +        size_t maxNrAssignments) const override;
++
++    /// Return true if prune(maxNrAssignments) has to choose among equal values.
++    bool pruneBreaksTies(size_t maxNrAssignments) const override;
  
      /**
       * Get the number of non-zero values contained in this factor.
 --- gtsam-no-tbb-4.3.0.orig/gtsam/discrete/DiscreteBayesNet.cpp
 +++ gtsam-no-tbb-4.3.0/gtsam/discrete/DiscreteBayesNet.cpp
-@@ -81,9 +81,9 @@ DiscreteBayesNet DiscreteBayesNet::prune
+@@ -77,13 +77,13 @@ DiscreteValues DiscreteBayesNet::sample(
+ // search to find the K-best leaves and then create a single pruned conditional.
+ DiscreteBayesNet DiscreteBayesNet::prune(
+     size_t maxNrLeaves, const std::optional<double>& marginalThreshold,
+-    DiscreteValues* fixedValues) const {
++    DiscreteValues* fixedValues, PruneTiePolicy tiePolicy) const {
    // Multiply into one big conditional. NOTE: possibly quite expensive.
    DiscreteConditional joint = this->joint();
  
@@ -61994,11 +62363,31 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -  DiscreteConditional pruned = joint;
 -  pruned.prune(maxNrLeaves);
 +  // Prune the joint. NOTE: again, possibly quite expensive.
-+  DiscreteConditional pruned =
-+      *std::static_pointer_cast<DiscreteConditional>(joint.prune(maxNrLeaves));
++  DiscreteConditional pruned = *std::static_pointer_cast<DiscreteConditional>(
++      joint.prune(maxNrLeaves, tiePolicy));
  
    DiscreteValues deadModesValues;
    // If we have a dead mode threshold and discrete variables left after pruning,
+--- gtsam-no-tbb-4.3.0.orig/gtsam/discrete/DiscreteBayesNet.h
++++ gtsam-no-tbb-4.3.0/gtsam/discrete/DiscreteBayesNet.h
+@@ -131,11 +131,14 @@ class GTSAM_EXPORT DiscreteBayesNet: pub
+      * @param maxNrLeaves The maximum number of leaves to keep.
+      * @param marginalThreshold If given, threshold on marginals to prune variables.
+      * @param fixedValues If given, return the fixed values removed.
++     * @param tiePolicy What to do if pruning has to choose among assignments
++     * with equal probability.
+      * @return A new DiscreteBayesNet with pruned conditionals.
+      */
+-    DiscreteBayesNet prune(size_t maxNrLeaves,
+-                           const std::optional<double>& marginalThreshold = {},
+-                           DiscreteValues* fixedValues = nullptr) const;
++    DiscreteBayesNet prune(
++        size_t maxNrLeaves, const std::optional<double>& marginalThreshold = {},
++        DiscreteValues* fixedValues = nullptr,
++        PruneTiePolicy tiePolicy = PruneTiePolicy::Warn) const;
+ 
+     /**
+      * @brief Multiply all conditionals into one big joint conditional
 --- gtsam-no-tbb-4.3.0.orig/gtsam/discrete/DiscreteConditional.cpp
 +++ gtsam-no-tbb-4.3.0/gtsam/discrete/DiscreteConditional.cpp
 @@ -20,8 +20,8 @@
@@ -62307,15 +62696,15 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  if (selected.size() < nrFrontals()) {
 +    frontalValues.print("frontalValues: ");
 +    throw runtime_error("DiscreteConditional::choose: frontal value missing");
-   }
++  }
 +  const DiscreteFactor::shared_ptr restricted = restrict(selected);
- 
--  // Convert ADT to factor.
++
 +  // Restricting keeps the remaining keys in order, so these are the parents.
 +  if (auto tree = std::dynamic_pointer_cast<DecisionTreeFactor>(restricted)) {
 +    return tree;
-+  }
-+
+   }
+ 
+-  // Convert ADT to factor.
 +  // Convert to a factor on the parents.
    DiscreteKeys discreteKeys;
    for (Key j : parents()) {
@@ -62378,25 +62767,30 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      return ss.str();
    }
  
-@@ -494,24 +587,16 @@ double DiscreteConditional::evaluate(con
+@@ -494,24 +587,24 @@ double DiscreteConditional::evaluate(con
  }
  
  /* ************************************************************************* */
 -DiscreteFactor::shared_ptr DiscreteConditional::max(
 -    const Ordering& keys) const {
 -  return BaseFactor::max(keys);
--}
--
--/* ************************************************************************* */
--void DiscreteConditional::prune(size_t maxNrAssignments) {
--  // Get as DiscreteConditional so the probabilities are normalized
--  DiscreteConditional pruned(nrFrontals(), BaseFactor::prune(maxNrAssignments));
--  this->root_ = pruned.root_;
 +DiscreteFactor::shared_ptr DiscreteConditional::prune(
 +    size_t maxNrAssignments) const {
 +  // Construct from the pruned factor, which renormalizes it.
 +  return std::make_shared<DiscreteConditional>(
 +      nrFrontals(), *factor_->prune(maxNrAssignments));
+ }
+ 
+ /* ************************************************************************* */
+-void DiscreteConditional::prune(size_t maxNrAssignments) {
+-  // Get as DiscreteConditional so the probabilities are normalized
+-  DiscreteConditional pruned(nrFrontals(), BaseFactor::prune(maxNrAssignments));
+-  this->root_ = pruned.root_;
++DiscreteFactor::shared_ptr DiscreteConditional::prune(
++    size_t maxNrAssignments, PruneTiePolicy tiePolicy) const {
++  checkPruneTies(maxNrAssignments, tiePolicy);
++  // Virtual call, so derived classes such as TableDistribution keep their type.
++  return prune(maxNrAssignments);
  }
  
  /* ************************************************************************ */
@@ -62409,7 +62803,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
    // Get the leftover DiscreteKey frontals
    DiscreteKeys frontals;
-@@ -536,7 +621,7 @@ void DiscreteConditional::removeDiscrete
+@@ -536,7 +629,7 @@ void DiscreteConditional::removeDiscrete
    // Update the conditional
    this->keys_ = allDkeys.indices();
    this->cardinalities_ = allDkeys.cardinalities();
@@ -62632,7 +63026,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    /// Render as markdown table.
    std::string markdown(const KeyFormatter& keyFormatter = DefaultKeyFormatter,
                         const Names& names = {}) const override;
-@@ -292,8 +397,13 @@ class GTSAM_EXPORT DiscreteConditional
+@@ -292,8 +397,28 @@ class GTSAM_EXPORT DiscreteConditional
     */
    double negLogConstant() const override;
  
@@ -62645,10 +63039,25 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +   */
 +  [[nodiscard]] DiscreteFactor::shared_ptr prune(
 +      size_t maxNrAssignments) const override;
++
++  /**
++   * Prune as above, but first apply `tiePolicy` if pruning has to choose
++   * among assignments with equal probability (see checkPruneTies). This is an
++   * overload rather than a defaulted argument because prune(maxNrAssignments)
++   * overrides the virtual DiscreteFactor::prune, and default arguments on
++   * virtual functions bind to the static type.
++   */
++  [[nodiscard]] DiscreteFactor::shared_ptr prune(
++      size_t maxNrAssignments, PruneTiePolicy tiePolicy) const;
++
++  /// Return true if prune(maxNrAssignments) has to choose among equal values.
++  bool pruneBreaksTies(size_t maxNrAssignments) const override {
++    return factor_->pruneBreaksTies(maxNrAssignments);
++  }
  
    /**
     * @brief Remove the discrete modes whose assignments are given to us.
-@@ -308,18 +418,33 @@ class GTSAM_EXPORT DiscreteConditional
+@@ -308,18 +433,33 @@ class GTSAM_EXPORT DiscreteConditional
    /// @}
  
   protected:
@@ -62688,7 +63097,18 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  };
 --- gtsam-no-tbb-4.3.0.orig/gtsam/discrete/DiscreteFactor.cpp
 +++ gtsam-no-tbb-4.3.0/gtsam/discrete/DiscreteFactor.cpp
-@@ -74,6 +74,19 @@ AlgebraicDecisionTree<Key> DiscreteFacto
+@@ -24,7 +24,10 @@
+ #include <gtsam/hybrid/HybridValues.h>
+ 
+ #include <cmath>
++#include <iostream>
+ #include <sstream>
++#include <stdexcept>
++#include <string>
+ 
+ using namespace std;
+ 
+@@ -74,6 +77,19 @@ AlgebraicDecisionTree<Key> DiscreteFacto
  }
  
  /* ************************************************************************ */
@@ -62708,6 +63128,34 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  DiscreteFactor::shared_ptr DiscreteFactor::multiply(
      const DiscreteFactor::shared_ptr& factor) const {
    if (const auto table = std::dynamic_pointer_cast<TableFactor>(factor)) {
+@@ -96,4 +112,27 @@ DiscreteFactor::shared_ptr DiscreteFacto
+   return this->operator*(1.0 / max());
+ }
+ 
++/* ************************************************************************ */
++bool DiscreteFactor::pruneBreaksTies(size_t maxNrAssignments) const {
++  return toDecisionTreeFactor().pruneBreaksTies(maxNrAssignments);
++}
++
++/* ************************************************************************ */
++void DiscreteFactor::checkPruneTies(size_t maxNrAssignments,
++                                    PruneTiePolicy policy) const {
++  // Skip the check, which visits every value, when its answer is not used.
++  if (policy == PruneTiePolicy::Ignore || !pruneBreaksTies(maxNrAssignments))
++    return;
++
++  const std::string message =
++      "Pruning to " + std::to_string(maxNrAssignments) +
++      " assignments has to choose among assignments with equal probability, "
++      "so the ones kept are arbitrary and equally likely ones are dropped. "
++      "This happens, for example, when the discrete distribution is uniform "
++      "over more assignments than the cap. Increase the maximum number of "
++      "leaves, or set PruneTiePolicy::Ignore to accept this.";
++  if (policy == PruneTiePolicy::Throw) throw std::runtime_error(message);
++  std::cerr << "Warning: " << message << std::endl;
++}
++
+ }  // namespace gtsam
 --- gtsam-no-tbb-4.3.0.orig/gtsam/discrete/DiscreteFactor.h
 +++ gtsam-no-tbb-4.3.0/gtsam/discrete/DiscreteFactor.h
 @@ -24,6 +24,9 @@
@@ -62720,7 +63168,27 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  namespace gtsam {
  
  class DecisionTreeFactor;
-@@ -127,6 +130,9 @@ class GTSAM_EXPORT DiscreteFactor : publ
+@@ -33,6 +36,19 @@ class Ordering;
+ class TableFactor;
+ 
+ /**
++ * What pruning to a maximum number of assignments does when it has to choose
++ * among assignments with equal values, because more of them tie at the cutoff
++ * than fit. Which of them survive is then arbitrary, so pruning can drop
++ * hypotheses that are just as likely as the ones it keeps. A uniform
++ * distribution over more assignments than the cap is the extreme case.
++ */
++enum class PruneTiePolicy {
++  Ignore,  ///< Choose silently.
++  Warn,    ///< Choose, and print a warning to std::cerr.
++  Throw    ///< Throw std::runtime_error instead of pruning.
++};
++
++/**
+  * Base class for discrete probabilistic factors
+  * The most general one is the derived DecisionTreeFactor
+  *
+@@ -127,6 +143,9 @@ class GTSAM_EXPORT DiscreteFactor : publ
    /// Compute error for each assignment and return as a tree
    virtual AlgebraicDecisionTree<Key> errorTree() const;
  
@@ -62730,7 +63198,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    /// Multiply with a scalar
    virtual DiscreteFactor::shared_ptr operator*(double s) const = 0;
  
-@@ -186,6 +192,13 @@ class GTSAM_EXPORT DiscreteFactor : publ
+@@ -186,6 +205,29 @@ class GTSAM_EXPORT DiscreteFactor : publ
    virtual DiscreteFactor::shared_ptr restrict(
        const DiscreteValues& assignment) const = 0;
  
@@ -62740,6 +63208,22 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +   */
 +  [[nodiscard]] virtual DiscreteFactor::shared_ptr prune(
 +      size_t maxNrAssignments) const = 0;
++
++  /**
++   * Return true if prune(maxNrAssignments) has to choose among assignments
++   * with equal values, i.e., if more assignments are tied with the
++   * `maxNrAssignments`-th largest positive value than fit under the cap.
++   *
++   * The default converts to a DecisionTreeFactor; DecisionTreeFactor and
++   * TableFactor answer directly from their own storage.
++   */
++  virtual bool pruneBreaksTies(size_t maxNrAssignments) const;
++
++  /**
++   * Apply `policy` if prune(maxNrAssignments) would break ties (see
++   * pruneBreaksTies): do nothing, print a warning, or throw.
++   */
++  void checkPruneTies(size_t maxNrAssignments, PruneTiePolicy policy) const;
 +
    /// @}
    /// @name Wrapper support
@@ -63237,7 +63721,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
    /**
     * @brief Return assignment that maximizes value.
-@@ -139,32 +120,13 @@ class GTSAM_EXPORT TableDistribution : p
+@@ -139,32 +120,16 @@ class GTSAM_EXPORT TableDistribution : p
     */
    DiscreteValues argmax() const;
  
@@ -63261,19 +63745,21 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -  DecisionTreeFactor toDecisionTreeFactor() const override {
 -    return table_.toDecisionTreeFactor();
 -  }
--
++  /// Prune the conditional and renormalize, returning a TableDistribution.
++  [[nodiscard]] DiscreteFactor::shared_ptr prune(
++      size_t maxNrAssignments) const override;
+ 
 -  /// Get the sparse table representation.
 -  TableFactor toTableFactor() const override { return table_; }
 -
 -  /// Get the number of non-zero values.
 -  uint64_t nrValues() const override { return table_.sparseTable().nonZeros(); }
-+  /// Prune the conditional and renormalize, returning a TableDistribution.
-+  [[nodiscard]] DiscreteFactor::shared_ptr prune(
-+      size_t maxNrAssignments) const override;
++  /// Keep the DiscreteConditional overload that applies a PruneTiePolicy.
++  using DiscreteConditional::prune;
  
    /// @}
  
-@@ -175,7 +137,6 @@ class GTSAM_EXPORT TableDistribution : p
+@@ -175,7 +140,6 @@ class GTSAM_EXPORT TableDistribution : p
    template <class Archive>
    void serialize(Archive& ar, const unsigned int /*version*/) {
      ar& BOOST_SERIALIZATION_BASE_OBJECT_NVP(BaseConditional);
@@ -63281,7 +63767,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    }
  #endif
  };
-@@ -186,3 +147,5 @@ template <>
+@@ -186,3 +150,5 @@ template <>
  struct traits<TableDistribution> : public Testable<TableDistribution> {};
  
  }  // namespace gtsam
@@ -63515,10 +64001,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    entries.emplace_back(std::move(values), it.value());
    }
 +  std::sort(entries.begin(), entries.end());
- 
--  AlgebraicDecisionTree<Key> tree(dkeys, table);
--  DecisionTreeFactor f(dkeys, tree);
--  return f;
++
 +  using Tree = DecisionTree<Key, double>;
 +  std::function<Tree(size_t, size_t, size_t)> build =
 +      [&](size_t level, size_t begin, size_t end) -> Tree {
@@ -63540,7 +64023,10 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  const Tree built = build(0, 0, entries.size());
 +  // Merge identical branches to reduce size of the tree
 +  AlgebraicDecisionTree<Key> tree(Tree::Choice::Unique(built.root_));
-+
+ 
+-  AlgebraicDecisionTree<Key> tree(dkeys, table);
+-  DecisionTreeFactor f(dkeys, tree);
+-  return f;
 +  return DecisionTreeFactor(dkeys, tree);
  }
  
@@ -63790,30 +64276,57 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  // Print out header.
  /* ************************************************************************ */
  string TableFactor::markdown(const KeyFormatter& keyFormatter,
-@@ -817,47 +972,93 @@ string TableFactor::html(const KeyFormat
+@@ -817,47 +972,129 @@ string TableFactor::html(const KeyFormat
  }
  
  /* ************************************************************************ */
 -TableFactor TableFactor::prune(size_t maxNrAssignments) const {
-+DiscreteFactor::shared_ptr TableFactor::prune(size_t maxNrAssignments) const {
++bool TableFactor::pruneBreaksTies(size_t maxNrAssignments) const {
    const size_t N = maxNrAssignments;
  
 -  // Get the probabilities in the TableFactor so we can threshold.
 -  vector<pair<Eigen::Index, double>> probabilities;
--
--  // Store non-zero probabilities along with their indices in a vector.
-+  // Collect the stored values so we can find the N-th largest.
++  // Pruning to 0 drops everything, and with N or fewer nonzero values pruning
++  // drops nothing, so there is no choice to make.
++  if (N == 0 || static_cast<size_t>(sparse_table_.nonZeros()) <= N)
++    return false;
++
 +  vector<double> values;
 +  values.reserve(sparse_table_.nonZeros());
++  for (SparseIt it(sparse_table_); it; ++it) values.push_back(it.value());
+ 
+-  // Store non-zero probabilities along with their indices in a vector.
++  // Partition so that the N-th largest value sits at index N - 1, with no
++  // smaller values before it and no larger values after it. Ties break if a
++  // value after it, which prune drops, equals it.
++  const auto nthLargest = values.begin() + static_cast<Eigen::Index>(N - 1);
++  std::nth_element(values.begin(), nthLargest, values.end(),
++                   std::greater<double>());
++  return std::find(nthLargest + 1, values.end(), *nthLargest) != values.end();
++}
++
++/* ************************************************************************ */
++DiscreteFactor::shared_ptr TableFactor::prune(size_t maxNrAssignments) const {
++  const size_t N = maxNrAssignments;
++
++  // Keeping nothing leaves an all-zero table, so skip collecting the values.
++  if (N == 0) {
++    return std::make_shared<TableFactor>(this->discreteKeys(),
++                                         SparseVector(sparse_table_.size()));
++  }
++
++  // Collect each nonzero value with its position in the table.
++  vector<pair<Eigen::Index, double>> entries;
++  entries.reserve(sparse_table_.nonZeros());
    for (SparseIt it(sparse_table_); it; ++it) {
 -    probabilities.emplace_back(it.index(), it.value());
-+    values.push_back(it.value());
++    entries.emplace_back(it.index(), it.value());
    }
  
 -  // The number of probabilities can be lower than max_leaves.
 -  if (probabilities.size() <= N) return *this;
-+  // The number of values can be lower than N, so there is nothing to prune.
-+  if (values.size() <= N) return std::make_shared<TableFactor>(*this);
++  // With N or fewer nonzero values, there is nothing to prune.
++  if (entries.size() <= N) return std::make_shared<TableFactor>(*this);
  
 -  // Sort the vector in descending order based on the element values.
 -  sort(probabilities.begin(), probabilities.end(),
@@ -63821,21 +64334,28 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -          const std::pair<Eigen::Index, double>& b) {
 -         return a.second > b.second;
 -       });
--
++  // Iterator offsets and Eigen sizes are signed. N is now below the number of
++  // nonzero values, itself an Eigen::Index, so the conversion cannot overflow.
++  const auto nrKept = static_cast<Eigen::Index>(N);
++
++  // Keep the N largest values. When values are equal, the one earlier in the
++  // table counts as larger, so the same entries are kept on every run and no
++  // more than N survive, even if all values are equal.
++  auto larger = [](const pair<Eigen::Index, double>& a,
++                   const pair<Eigen::Index, double>& b) {
++    return a.second > b.second || (a.second == b.second && a.first < b.first);
++  };
++  std::nth_element(entries.begin(), entries.begin() + nrKept, entries.end(),
++                   larger);
++  entries.resize(N);
+ 
 -  // Keep the largest N probabilities in the vector.
 -  if (probabilities.size() > N) probabilities.resize(N);
-+  // Keep every value at or above the N-th largest one, as
-+  // DecisionTreeFactor::prune does. Values tied with the threshold are all
-+  // kept, so more than N assignments can survive.
++  // Insert in index order, which is cheapest for a sparse vector.
++  std::sort(entries.begin(), entries.end());
 +  SparseVector pruned(sparse_table_.size());
-+  if (N > 0) {
-+    std::nth_element(values.begin(), values.begin() + (N - 1), values.end(),
-+                     std::greater<double>());
-+    const double threshold = values[N - 1];
-+    for (SparseIt it(sparse_table_); it; ++it) {
-+      if (it.value() >= threshold) pruned.insert(it.index()) = it.value();
-+    }
-+  }
++  pruned.reserve(nrKept);
++  for (const auto& [index, value] : entries) pruned.insert(index) = value;
  
 -  // Create pruned sparse vector.
 -  Eigen::SparseVector<double> pruned_vec(sparse_table_.size());
@@ -64064,7 +64584,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    /// Create new factor by maximizing over all values with the same separator.
    DiscreteFactor::shared_ptr max(size_t nrFrontals) const override;
  
-@@ -295,28 +341,24 @@ class GTSAM_EXPORT TableFactor : public
+@@ -295,28 +341,28 @@ class GTSAM_EXPORT TableFactor : public
     */
    shared_ptr combine(const Ordering& keys, Binary op) const;
  
@@ -64072,14 +64592,14 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -  std::vector<std::pair<DiscreteValues, double>> enumerate() const;
 -
    /**
-    * @brief Prune the decision tree of discrete variables.
+-   * @brief Prune the decision tree of discrete variables.
++   * @brief Keep the `maxNrAssignments` assignments with the largest values
++   * and set all others to 0.
     *
-    * Pruning will set the values to be "pruned" to 0 indicating a 0
+-   * Pruning will set the values to be "pruned" to 0 indicating a 0
 -   * probability. An assignment is pruned if it is not in the top
 -   * `maxNrAssignments` values.
-+   * probability. An assignment is pruned if its value is smaller than the
-+   * `maxNrAssignments`-th largest value, counting duplicates.
-    *
+-   *
 -   * A violation can occur if there are more
 -   * duplicate values than `maxNrAssignments`. A violation here is the need to
 -   * un-prune the decision tree (e.g. all assignment values are 1.0). We could
@@ -64087,11 +64607,15 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -   * with 8 assignments we have 1, 1, 1, 1, 0.8, 0.7, 0.6, 0.5), but this is
 -   * not a violation since the for `maxNrAssignments=5` the top values are (1,
 -   * 0.8).
-+   * Every assignment tied with that value is kept, so more than
-+   * `maxNrAssignments` assignments survive when ties straddle the cutoff.
-+   * For example, pruning (0.2, 0.2, 0.1, 0.2, 0.3) to 3 assignments gives
-+   * (0.2, 0.2, 0, 0.2, 0.3), and a factor whose values are all equal is not
-+   * pruned at all. This matches DecisionTreeFactor::prune.
++   * The result never has more than `maxNrAssignments` nonzero assignments.
++   * When several assignments have the same value and not all of them fit,
++   * the ones that come first in the table are kept. For example, pruning
++   * (0.2, 0.2, 0.1, 0.2, 0.3) to 3 assignments keeps 0.3 and the first two
++   * 0.2s, giving (0.2, 0.2, 0, 0, 0.3). Pruning a factor whose values are all
++   * equal to N assignments keeps N of them.
++   *
++   * DecisionTreeFactor::prune keeps the same number of assignments, but when
++   * values are equal it may keep different ones.
     *
     * @param maxNrAssignments The maximum number of assignments to keep.
 -   * @return TableFactor
@@ -64100,10 +64624,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -  TableFactor prune(size_t maxNrAssignments) const;
 +  [[nodiscard]] DiscreteFactor::shared_ptr prune(
 +      size_t maxNrAssignments) const override;
++
++  /// Return true if prune(maxNrAssignments) has to choose among equal values.
++  bool pruneBreaksTies(size_t maxNrAssignments) const override;
  
    /**
     * Get the number of non-zero values contained in this factor.
-@@ -324,7 +366,17 @@ class GTSAM_EXPORT TableFactor : public
+@@ -324,7 +370,17 @@ class GTSAM_EXPORT TableFactor : public
     */
    uint64_t nrValues() const override { return sparse_table_.nonZeros(); }
  
@@ -64124,7 +64651,14 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
 --- gtsam-no-tbb-4.3.0.orig/gtsam/discrete/discrete.i
 +++ gtsam-no-tbb-4.3.0/gtsam/discrete/discrete.i
-@@ -40,6 +40,7 @@ virtual class DiscreteFactor : gtsam::Fa
+@@ -35,11 +35,14 @@ string html(
+         std::map<gtsam::Key, std::vector<std::string>>());
+ 
+ #include <gtsam/discrete/DiscreteFactor.h>
++enum class PruneTiePolicy { Ignore, Warn, Throw };
++
+ virtual class DiscreteFactor : gtsam::Factor {
+   bool equals(const gtsam::DiscreteFactor& lf, double tol = 1e-9) const;
    double evaluate(const gtsam::Assignment<gtsam::Key>& values) const;
    double operator()(const gtsam::DiscreteValues& values) const;
    gtsam::AlgebraicDecisionTree<gtsam::Key> errorTree() const;
@@ -64132,7 +64666,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  };
  
  #include <gtsam/discrete/DecisionTreeFactor.h>
-@@ -74,7 +75,6 @@ virtual class DecisionTreeFactor : gtsam
+@@ -74,7 +77,6 @@ virtual class DecisionTreeFactor : gtsam
    string dot(
        const gtsam::KeyFormatter& keyFormatter = gtsam::DefaultKeyFormatter,
        bool showZero = true) const;
@@ -64140,7 +64674,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    string markdown(
        const gtsam::KeyFormatter& keyFormatter = gtsam::DefaultKeyFormatter,
        const std::map<gtsam::Key, std::vector<std::string>>& names =
-@@ -87,9 +87,9 @@ virtual class DecisionTreeFactor : gtsam
+@@ -87,9 +89,9 @@ virtual class DecisionTreeFactor : gtsam
  
  #include <gtsam/discrete/DiscreteConditional.h>
  #include <gtsam/hybrid/HybridValues.h>
@@ -64152,7 +64686,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    DiscreteConditional(const gtsam::DiscreteKey& key, string spec);
    DiscreteConditional(const gtsam::DiscreteKey& key,
                        const gtsam::DiscreteKeys& parents, string spec);
-@@ -113,6 +113,15 @@ virtual class DiscreteConditional : gtsa
+@@ -113,6 +115,15 @@ virtual class DiscreteConditional : gtsa
    gtsam::DiscreteConditional operator*(
        const gtsam::DiscreteConditional& other) const;
    gtsam::DiscreteConditional marginal(gtsam::Key key) const;
@@ -64168,7 +64702,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    gtsam::Key firstFrontalKey() const;
    size_t nrFrontals() const;
    size_t nrParents() const;
-@@ -133,7 +142,10 @@ virtual class DiscreteConditional : gtsa
+@@ -133,7 +144,10 @@ virtual class DiscreteConditional : gtsa
                       std::mt19937_64 @rng = nullptr) const;
    size_t argmax(const gtsam::DiscreteValues& parentsValues) const;
  
@@ -64180,7 +64714,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    string markdown(
        const gtsam::KeyFormatter& keyFormatter = gtsam::DefaultKeyFormatter,
        const std::map<gtsam::Key, std::vector<std::string>>& names =
-@@ -170,20 +182,9 @@ virtual class TableFactor : gtsam::Discr
+@@ -170,20 +184,9 @@ virtual class TableFactor : gtsam::Discr
                const gtsam::DecisionTreeFactor& dtf);
    TableFactor(const gtsam::DecisionTreeFactor& dtf);
  
@@ -64500,7 +65034,17 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  -bugprone-throwing-static-initialization
 --- gtsam-no-tbb-4.3.0.orig/gtsam/discrete/tests/testDecisionTree.cpp
 +++ gtsam-no-tbb-4.3.0/gtsam/discrete/tests/testDecisionTree.cpp
-@@ -155,6 +155,31 @@ TEST(DecisionTree, ConstructorOrder) {
+@@ -27,7 +27,9 @@
+ #include <gtsam/discrete/Signature.h>
+ #include <gtsam/inference/Symbol.h>
+ 
++#include <algorithm>
+ #include <iomanip>
++#include <stdexcept>
+ 
+ using std::map;
+ using std::string;
+@@ -155,6 +157,31 @@ TEST(DecisionTree, ConstructorOrder) {
  }
  
  /* ************************************************************************** */
@@ -64532,6 +65076,99 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  // test DT
  TEST(DecisionTree, Example) {
    // Create labels
+@@ -632,6 +659,92 @@ TEST(DecisionTree, Restrict) {
+   EXPECT(assert_equal(DT(8), restrictMore));
+ }
+ 
++/* ************************************************************************** */
++// Restrict ignores labels the tree does not contain, so restricting a small
++// tree with a large assignment does not copy the tree once per entry.
++TEST(DecisionTree, RestrictWithOtherLabels) {
++  const vector<DT::LabelC> keys{DT::LabelC("C", 2), DT::LabelC("B", 2),
++                                DT::LabelC("A", 2)};
++  DT tree(keys, "1 2 3 4 5 6 7 8");
++
++  DT unrelated = tree.restrict({{"D", 1}, {"E", 0}});
++  EXPECT(unrelated.root_ == tree.root_);
++
++  DT mixed = tree.restrict({{"A", 0}, {"B", 1}, {"D", 1}});
++  EXPECT(assert_equal(DT({DT::LabelC("C", 2)}, "3 7"), mixed));
++}
++
++/* ************************************************************************** */
++// Restrict returns an empty tree unchanged, and an empty assignment leaves any
++// tree unchanged without walking it.
++TEST(DecisionTree, RestrictEmpty) {
++  const DT empty;
++  EXPECT(empty.restrict({}).empty());
++  EXPECT(empty.restrict({{"A", 0}}).empty());
++
++  const DT tree({DT::LabelC("C", 2), DT::LabelC("B", 2)}, "1 2 3 4");
++  EXPECT(tree.restrict({}).root_ == tree.root_);
++}
++
++/* ************************************************************************** */
++namespace parallel_map {
++
++// A tree on seven binary labels with 128 distinct leaves, enough for
++// parallelMap to use threads with its default minLeaves of 64.
++DT largeTree() {
++  vector<DT::LabelC> keys;
++  for (char label = 'A'; label < 'H'; ++label)
++    keys.emplace_back(string(1, label), 2);
++  string table;
++  for (int y = 0; y < 128; ++y) table += std::to_string(y) + " ";
++  return DT(keys, table);
++}
++
++// parallelMap puts each result on the leaf it came from, as the converting
++// constructor does, whether or not the tree is large enough to use threads.
++TEST(DecisionTree, ParallelMap) {
++  const DT tree = largeTree();
++  auto twice = [](const int& y) { return 2 * y; };
++  const DT expected(tree, twice);
++  EXPECT(assert_equal(expected, DT(tree.parallelMap(twice))));
++  EXPECT(assert_equal(expected, DT(tree.parallelMap(twice, 1000))));
++  EXPECT(DT().parallelMap(twice).empty());
++}
++
++// parallelMap rethrows the exception of the first throwing leaf in depth-first
++// order, whichever thread throws first.
++TEST(DecisionTree, ParallelMapThrows) {
++  const DT tree = largeTree();
++  vector<int> leaves;
++  tree.visit([&](const int& y) { leaves.push_back(y); });
++  auto throws = [](const int& y) { return y >= 100; };
++  const int firstThrowing = *std::find_if(leaves.begin(), leaves.end(), throws);
++
++  string message;
++  try {
++    tree.parallelMap([&](const int& y) {
++      if (throws(y)) throw std::runtime_error(std::to_string(y));
++      return y;
++    });
++  } catch (const std::runtime_error& error) {
++    message = error.what();
++  }
++  EXPECT(message == std::to_string(firstThrowing));
++}
++
++// parallelMap gives each leaf its own result slot, so bool results, which
++// std::vector<bool> would pack into shared words, cannot overwrite each other.
++TEST(DecisionTree, ParallelMapBool) {
++  const DT tree = largeTree();
++  auto isOdd = [](const int& y) { return y % 2 == 1; };
++  const DecisionTree<string, bool> expected(tree, isOdd);
++  for (int run = 0; run < 1000; ++run) {
++    EXPECT(expected.equals(tree.parallelMap(isOdd, 1, 1)));
++  }
++}
++
++}  // namespace parallel_map
++
+ /* ************************************************************************* */
+ int main() {
+   TestResult tr;
 --- gtsam-no-tbb-4.3.0.orig/gtsam/discrete/tests/testDecisionTreeFactor.cpp
 +++ gtsam-no-tbb-4.3.0/gtsam/discrete/tests/testDecisionTreeFactor.cpp
 @@ -25,9 +25,15 @@
@@ -64568,7 +65205,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  TEST(DecisionTreeFactor, sum_max) {
    DiscreteKey v0(0, 3), v1(1, 2);
    DecisionTreeFactor f1(v0 & v1, "1 2  3 4  5 6");
-@@ -256,30 +273,127 @@ TEST(DecisionTreeFactor, Prune) {
+@@ -256,30 +273,222 @@ TEST(DecisionTreeFactor, Prune) {
  
    // Only keep the leaves with the top 5 values.
    size_t maxNrAssignments = 5;
@@ -64610,7 +65247,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}
 +
 +// Check that pruning keeps the largest values regardless of where they appear
-+// in the tree, and keeps every value tied with the N-th largest.
++// in the tree, and fills only the remaining slots with tied values.
 +TEST(DecisionTreeFactor, PruneKeepsLargestValues) {
 +  DiscreteKey X(0, 5);
 +  DecisionTreeFactor f(X, "0.2 0.2 0.1 0.2 0.3");
@@ -64621,8 +65258,93 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  auto pruned =
 +      std::dynamic_pointer_cast<DecisionTreeFactor>(f.prune(3));
 +
-+  DecisionTreeFactor expected(X, "0.2 0.2 0.0 0.2 0.3");
++  DecisionTreeFactor expected(X, "0.2 0.2 0.0 0.0 0.3");
 +  EXPECT(assert_equal(expected, *pruned));
++}
++
++// Check that a uniform factor, which merges into a single leaf, is pruned to
++// exactly N assignments: the first N in table order.
++TEST(DecisionTreeFactor, PruneUniformToN) {
++  DiscreteKey X(0, 3), Y(1, 3);
++  DecisionTreeFactor f(X & Y, "1 1 1 1 1 1 1 1 1");
++  EXPECT_LONGS_EQUAL(1, f.nrLeaves());
++
++  auto pruned = std::dynamic_pointer_cast<DecisionTreeFactor>(f.prune(4));
++  DecisionTreeFactor expected(X & Y, "1 1 1 1 0 0 0 0 0");
++  EXPECT(assert_equal(expected, *pruned));
++}
++
++// Check that a tied leaf covering more assignments than the slots left is
++// split, keeping its first assignments, while larger values are all kept.
++TEST(DecisionTreeFactor, PruneSplitsTiedLeaf) {
++  DiscreteKey X(0, 2), Y(1, 2), Z(2, 2);
++  // The value for Y=0 is 0.5 regardless of Z, so each 0.5 leaf covers both
++  // values of Z. prune(4) keeps 0.9, the whole X=0 leaf, and only Z=0 of the
++  // X=1 leaf.
++  DecisionTreeFactor f(X & Y & Z, "0.5 0.5 0.1 0.1 0.5 0.5 0.1 0.9");
++
++  auto pruned = std::dynamic_pointer_cast<DecisionTreeFactor>(f.prune(4));
++  DecisionTreeFactor expected(X & Y & Z, "0.5 0.5 0 0 0.5 0 0 0.9");
++  EXPECT(assert_equal(expected, *pruned));
++}
++
++// Check that splitting a tied leaf covering 2^30 assignments builds a small
++// tree instead of expanding the leaf.
++TEST(DecisionTreeFactor, PruneSplitsCompressedLeafWithoutExpanding) {
++  DecisionTreeFactor f(DiscreteKey(0, 2), "0.4 0.4");
++  for (size_t k = 1; k < 30; ++k) {
++    f = f * DecisionTreeFactor(DiscreteKey(k, 2), "1 1");
++  }
++  EXPECT_LONGS_EQUAL(1, f.nrLeaves());
++
++  // Key 0 varies slowest in table order, so the first 5 assignments set only
++  // keys 27 to 29, as 000, 001, 010, 011 and 100.
++  const auto pruned = std::dynamic_pointer_cast<DecisionTreeFactor>(f.prune(5));
++  EXPECT(pruned->nrLeaves() < 100);
++
++  // Evaluate with the listed keys set to 1 and all others to 0.
++  auto evaluate = [&](const std::vector<Key>& ones) {
++    DiscreteValues values;
++    for (Key k = 0; k < 30; ++k) values[k] = 0;
++    for (Key k : ones) values[k] = 1;
++    return (*pruned)(values);
++  };
++  EXPECT_DOUBLES_EQUAL(0.4, evaluate({}), 1e-12);
++  EXPECT_DOUBLES_EQUAL(0.4, evaluate({28, 29}), 1e-12);
++  EXPECT_DOUBLES_EQUAL(0.4, evaluate({27}), 1e-12);
++  EXPECT_DOUBLES_EQUAL(0.0, evaluate({27, 29}), 1e-12);
++  EXPECT_DOUBLES_EQUAL(0.0, evaluate({0}), 1e-12);
++}
++
++// Check that pruneBreaksTies is true exactly when more values are tied with the
++// N-th largest than fit. The 0.2s are the 2nd to 4th largest values, so N = 2
++// and N = 3 must choose among them, while N = 4 keeps all three.
++TEST(DecisionTreeFactor, PruneBreaksTies) {
++  DiscreteKey X(0, 5);
++  DecisionTreeFactor f(X, "0.2 0.2 0.1 0.2 0.3");
++
++  EXPECT(!f.pruneBreaksTies(0));
++  EXPECT(!f.pruneBreaksTies(1));
++  EXPECT(f.pruneBreaksTies(2));
++  EXPECT(f.pruneBreaksTies(3));
++  EXPECT(!f.pruneBreaksTies(4));
++  EXPECT(!f.pruneBreaksTies(5));
++}
++
++// Check that a single leaf covering more tied assignments than N breaks ties,
++// including one covering 2^30 assignments.
++TEST(DecisionTreeFactor, PruneBreaksTiesInCompressedLeaf) {
++  DiscreteKey X(0, 3), Y(1, 3);
++  DecisionTreeFactor uniform(X & Y, "1 1 1 1 1 1 1 1 1");
++  EXPECT(uniform.pruneBreaksTies(4));
++  EXPECT(!uniform.pruneBreaksTies(9));
++
++  DecisionTreeFactor large(DiscreteKey(0, 2), "0.4 0.4");
++  for (size_t k = 1; k < 30; ++k) {
++    large = large * DecisionTreeFactor(DiscreteKey(k, 2), "1 1");
++  }
++  EXPECT_LONGS_EQUAL(1, large.nrLeaves());
++  EXPECT(large.pruneBreaksTies(5));
 +}
 +
 +// Check that each leaf counts all the assignments it covers, including those
@@ -64653,7 +65375,8 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}
 +
 +// Check that a leaf's assignment count saturates instead of overflowing when
-+// compression removes as many binary keys as size_t has bits.
++// compression removes as many binary keys as size_t has bits, and that only
++// one of the 0.9 leaf's 2^64 assignments survives pruning to 1.
 +TEST(DecisionTreeFactor, PruneCompressedMultiplicityOverflow) {
 +  const size_t bits = std::numeric_limits<size_t>::digits;
 +  const DiscreteKey Y(bits, 2);
@@ -64664,8 +65387,17 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  EXPECT_LONGS_EQUAL(2, f.nrLeaves());
 +  EXPECT_DOUBLES_EQUAL(0.9, f.computeThreshold(1), 1e-12);
 +  const auto pruned = f.prune(1);
-+  EXPECT_DOUBLES_EQUAL(0.0, (*pruned)(DiscreteValues{{Y.first, 0}}), 1e-12);
-+  EXPECT_DOUBLES_EQUAL(0.9, (*pruned)(DiscreteValues{{Y.first, 1}}), 1e-12);
++
++  // The first assignment in table order sets every other key to 0.
++  DiscreteValues values;
++  for (size_t k = 0; k < bits; ++k) values[k] = 0;
++  values[Y.first] = 1;
++  EXPECT_DOUBLES_EQUAL(0.9, (*pruned)(values), 1e-12);
++  values[bits - 1] = 1;
++  EXPECT_DOUBLES_EQUAL(0.0, (*pruned)(values), 1e-12);
++  values[bits - 1] = 0;
++  values[Y.first] = 0;
++  EXPECT_DOUBLES_EQUAL(0.0, (*pruned)(values), 1e-12);
 +}
 +
 +// Check that the threshold is the N-th largest value over many leaves, both
@@ -64724,7 +65456,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    bayesNet.push_back(conditional);
  
    DiscreteFactorGraph fg(bayesNet);
-@@ -146,7 +147,7 @@ TEST(DiscreteBayesNet, PruneSumToOne) {
+@@ -146,12 +147,58 @@ TEST(DiscreteBayesNet, PruneSumToOne) {
        DiscreteConditional::shared_ptr prunedConditional = prunedBn.front();
        CHECK(prunedConditional); // Ensure it's not null
  
@@ -64733,6 +65465,57 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
        EXPECT_DOUBLES_EQUAL(1.0, sumOfProbs, 1e-8);
      }
    }
+ }
+ 
++/* ************************************************************************* */
++namespace prune_marginals {
++// P(A, B) = (0.1, 0.4, 0.2, 0.3) for (A, B) = (0, 0), (0, 1), (1, 0), (1, 1),
++// so P(B = 1) = 0.7 and P(A = 0) = 0.5.
++DiscreteBayesNet createBayesNet() {
++  const DiscreteKey A(0, 2), B(1, 2);
++  DiscreteBayesNet bayesNet;
++  bayesNet.add(A | B = "1/2 4/3");
++  bayesNet.add(B % "3/7");
++  return bayesNet;
++}
++
++// Check that the tie policy has no effect when pruning does not break ties:
++// the top 2 values, 0.4 and 0.3, are distinct from the rest.
++TEST(DiscreteBayesNet, PruneWithoutTiesDoesNotThrow) {
++  const DiscreteBayesNet pruned =
++      createBayesNet().prune(2, {}, nullptr, PruneTiePolicy::Throw);
++  LONGS_EQUAL(1, pruned.size());
++}
++
++}  // namespace prune_marginals
++
++/* ************************************************************************* */
++// Check the tie policy on a uniform distribution over 4 assignments, which
++// pruning to 2 can only do by choosing among equally likely assignments.
++TEST(DiscreteBayesNet, PruneTiePolicy) {
++  const DiscreteKey A(0, 2), B(1, 2);
++  DiscreteBayesNet uniform;
++  uniform.add(A % "1/1");
++  uniform.add(B % "1/1");
++
++  CHECK_EXCEPTION(uniform.prune(2, {}, nullptr, PruneTiePolicy::Throw),
++                  std::runtime_error);
++
++  // Ignore and Warn both prune, keeping exactly 2 of the 4 assignments.
++  for (auto policy : {PruneTiePolicy::Ignore, PruneTiePolicy::Warn}) {
++    const DiscreteBayesNet pruned = uniform.prune(2, {}, nullptr, policy);
++    LONGS_EQUAL(1, pruned.size());
++    size_t nrKept = 0;
++    for (const auto& [values, probability] : pruned.front()->enumerate()) {
++      if (probability > 0.0) ++nrKept;
++    }
++    EXPECT_LONGS_EQUAL(2, nrKept);
++  }
++}
++
+ /* ************************************************************************* */
+ TEST(DiscreteBayesNet, Dot) {
+   using namespace asia_example;
 --- gtsam-no-tbb-4.3.0.orig/gtsam/discrete/tests/testDiscreteConditional.cpp
 +++ gtsam-no-tbb-4.3.0/gtsam/discrete/tests/testDiscreteConditional.cpp
 @@ -21,6 +21,7 @@
@@ -64879,18 +65662,20 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  // Check argmax on P(C|D) and P(D), plus tie-breaking for P(B)
  TEST(DiscreteConditional, Argmax) {
    DiscreteKey C(2, 2), D(4, 2);
-@@ -319,6 +420,76 @@ TEST(DiscreteConditional, Argmax) {
+@@ -319,6 +420,102 @@ TEST(DiscreteConditional, Argmax) {
  }
  
  /* ************************************************************************* */
-+// Pruning keeps every value tied with the N-th largest and renormalizes, for
-+// both decision-tree and table-backed conditionals.
-+TEST(DiscreteConditional, PruneKeepsTies) {
++// Pruning keeps at most N values, filling the slots left after the larger
++// values with tied ones, and renormalizes, for both decision-tree and
++// table-backed conditionals.
++TEST(DiscreteConditional, PruneCapsTies) {
 +  const DiscreteKey X(0, 5);
 +  const std::string spec = "0.2 0.2 0.1 0.2 0.3";
 +
-+  // The three 0.2 values tie for 3rd largest, so all of them survive.
-+  const DiscreteConditional expected(1, DecisionTreeFactor(X, "2 2 0 2 3"));
++  // The three 0.2 values tie for 3rd largest, but only two slots remain after
++  // 0.3, so the first two survive.
++  const DiscreteConditional expected(1, DecisionTreeFactor(X, "2 2 0 0 3"));
 +  for (const DiscreteConditional& conditional :
 +       {DiscreteConditional(1, DecisionTreeFactor(X, spec)),
 +        DiscreteConditional(1, TableFactor(X, spec))}) {
@@ -64899,6 +65684,30 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    CHECK(pruned);
 +    EXPECT(assert_equal(expected, *pruned));
 +  }
++}
++
++/* ************************************************************************* */
++// The tie-policy overload throws only when pruning breaks ties, and otherwise
++// matches prune(maxNrAssignments).
++TEST(DiscreteConditional, PruneTiePolicy) {
++  const DiscreteKey X(0, 4);
++  const DiscreteConditional uniform(X, "1/1/1/1");
++  CHECK_EXCEPTION((void)uniform.prune(2, PruneTiePolicy::Throw),
++                  std::runtime_error);
++
++  const auto ignored = std::dynamic_pointer_cast<DiscreteConditional>(
++      uniform.prune(2, PruneTiePolicy::Ignore));
++  CHECK(ignored);
++  const auto plain =
++      std::dynamic_pointer_cast<DiscreteConditional>(uniform.prune(2));
++  EXPECT(assert_equal(*plain, *ignored));
++
++  // No tie at the cutoff, so Throw prunes normally.
++  const DiscreteConditional distinct(X, "1/2/3/4");
++  const auto pruned = std::dynamic_pointer_cast<DiscreteConditional>(
++      distinct.prune(2, PruneTiePolicy::Throw));
++  CHECK(pruned);
++  EXPECT(assert_equal(DiscreteConditional(X, "0/0/3/4"), *pruned));
 +}
 +
 +/* ************************************************************************* */
@@ -65518,7 +66327,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
    DiscreteKey D(4, 2);
    TableFactor factor(
-@@ -399,8 +667,21 @@ TEST(TableFactor, Prune) {
+@@ -399,8 +667,61 @@ TEST(TableFactor, Prune) {
                          "0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 "
                          "0.999952870000 1.0 1.0 1.0 1.0");
    maxNrAssignments = 5;
@@ -65529,20 +66338,60 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  EXPECT(assert_equal(expected3, *pruned3));
 +}
 +
-+// Check that pruning keeps every value tied with the N-th largest, matching
-+// DecisionTreeFactor::prune.
-+TEST(TableFactor, PruneKeepsTies) {
++// Check that pruning keeps the largest values and fills only the remaining
++// slots with tied values, lowest table index first.
++TEST(TableFactor, PruneCapsTies) {
 +  DiscreteKey X(0, 5);
 +  TableFactor f(X, "0.2 0.2 0.1 0.2 0.3");
 +
 +  auto pruned = std::dynamic_pointer_cast<TableFactor>(f.prune(3));
 +
-+  TableFactor expected(X, "0.2 0.2 0.0 0.2 0.3");
++  TableFactor expected(X, "0.2 0.2 0.0 0.0 0.3");
 +  EXPECT(assert_equal(expected, *pruned));
++}
++
++// Check that pruneBreaksTies is true exactly when more values are tied with the
++// N-th largest than fit, matching DecisionTreeFactor::pruneBreaksTies.
++TEST(TableFactor, PruneBreaksTies) {
++  DiscreteKey X(0, 5);
++  TableFactor f(X, "0.2 0.2 0.1 0.2 0.3");
++
++  EXPECT(!f.pruneBreaksTies(0));
++  EXPECT(!f.pruneBreaksTies(1));
++  EXPECT(f.pruneBreaksTies(2));
++  EXPECT(f.pruneBreaksTies(3));
++  EXPECT(!f.pruneBreaksTies(4));
++  EXPECT(!f.pruneBreaksTies(5));
++
++  TableFactor uniform(X, "1 1 1 1 1");
++  EXPECT(uniform.pruneBreaksTies(4));
++  EXPECT(!uniform.pruneBreaksTies(5));
++}
++
++// Check that a uniform factor is pruned to exactly N assignments.
++TEST(TableFactor, PruneUniformToN) {
++  DiscreteKey X(0, 3), Y(1, 3);
++  TableFactor f(X & Y, "1 1 1 1 1 1 1 1 1");
++
++  auto pruned = std::dynamic_pointer_cast<TableFactor>(f.prune(4));
++  TableFactor expected(X & Y, "1 1 1 1 0 0 0 0 0");
++  EXPECT(assert_equal(expected, *pruned));
++  EXPECT_LONGS_EQUAL(4, pruned->nrValues());
++}
++
++// Check that keeping zero assignments prunes everything.
++TEST(TableFactor, PruneToZero) {
++  DiscreteKey X(0, 3);
++  TableFactor f(X, "0.2 0.5 0.3");
++
++  auto pruned = std::dynamic_pointer_cast<TableFactor>(f.prune(0));
++  TableFactor expected(X, "0 0 0");
++  EXPECT(assert_equal(expected, *pruned));
++  EXPECT_LONGS_EQUAL(0, pruned->nrValues());
  }
  
  /* ************************************************************************* */
-@@ -503,6 +784,295 @@ TEST(TableFactor, UnaryAssignment) {
+@@ -503,6 +824,297 @@ TEST(TableFactor, UnaryAssignment) {
  }
  
  /* ************************************************************************* */
@@ -65773,7 +66622,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}
 +
 +// The deprecated TableDistribution matches a table-backed conditional, and
-+// equality holds in both directions.
++// equality holds in both directions; both prune overloads keep its type.
 +TEST(TableDistribution, DeprecatedShim) {
 +  const TableDistribution distribution(A & B, spec);
 +  EXPECT(tableConditional.equals(distribution));
@@ -65781,6 +66630,8 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  EXPECT(assert_equal(tableConditional.toTableFactor(), distribution.table()));
 +  EXPECT(assert_equal(distribution.table().argmax(), distribution.argmax()));
 +  EXPECT(std::dynamic_pointer_cast<TableDistribution>(distribution.prune(2)));
++  EXPECT(std::dynamic_pointer_cast<TableDistribution>(
++      distribution.prune(2, PruneTiePolicy::Ignore)));
 +}
 +
 +// Multiplication must preserve normalization after pruning a table prior.
@@ -67474,6 +68325,26 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  #include <gtsam/hybrid/HybridBayesNet.h>
  #include <gtsam/hybrid/HybridValues.h>
  
+@@ -41,7 +40,7 @@ bool HybridBayesNet::equals(const This &
+ /* ************************************************************************* */
+ HybridBayesNet HybridBayesNet::prune(
+     size_t maxNrLeaves, const std::optional<double> &marginalThreshold,
+-    DiscreteValues *fixedValues) const {
++    DiscreteValues *fixedValues, PruneTiePolicy tiePolicy) const {
+ #if GTSAM_HYBRID_TIMING
+   gttic_(HybridPruning);
+ #endif
+@@ -52,8 +51,8 @@ HybridBayesNet HybridBayesNet::prune(
+   // the HybridConditionals later.
+   DiscreteValues fixed;
+   // Prune discrete Bayes net
+-  DiscreteBayesNet prunedBN =
+-      discreteMarginalBN.prune(maxNrLeaves, marginalThreshold, &fixed);
++  DiscreteBayesNet prunedBN = discreteMarginalBN.prune(
++      maxNrLeaves, marginalThreshold, &fixed, tiePolicy);
+ 
+   // Multiply into one big conditional.
+   // NOTE: This is cheap since discreteMarginalBN.prune above creates a
 @@ -151,14 +150,7 @@ DiscreteValues HybridBayesNet::mpe() con
  
    for (auto &&conditional : *this) {
@@ -67490,6 +68361,27 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      }
    }
  
+--- gtsam-no-tbb-4.3.0.orig/gtsam/hybrid/HybridBayesNet.h
++++ gtsam-no-tbb-4.3.0/gtsam/hybrid/HybridBayesNet.h
+@@ -205,6 +205,8 @@ class GTSAM_EXPORT HybridBayesNet : publ
+    * @param maxNrLeaves Continuous values at which to compute the error.
+    * @param marginalThreshold The threshold to check the mode marginals against.
+    * @param fixedValues The fixed values resulting from dead mode removal.
++   * @param tiePolicy What to do if pruning has to choose among discrete
++   * assignments with equal probability.
+    *
+    * @note If marginal greater than this threshold, the mode gets assigned that
+    * value and is considered "dead" for hybrid elimination. The mode can then be
+@@ -214,7 +216,8 @@ class GTSAM_EXPORT HybridBayesNet : publ
+    */
+   HybridBayesNet prune(size_t maxNrLeaves,
+                        const std::optional<double> &marginalThreshold = {},
+-                       DiscreteValues *fixedValues = nullptr) const;
++                       DiscreteValues *fixedValues = nullptr,
++                       PruneTiePolicy tiePolicy = PruneTiePolicy::Warn) const;
+ 
+   /**
+    * @brief Error method using HybridValues which returns specific error for
 --- gtsam-no-tbb-4.3.0.orig/gtsam/hybrid/HybridBayesTree.cpp
 +++ gtsam-no-tbb-4.3.0/gtsam/hybrid/HybridBayesTree.cpp
 @@ -20,7 +20,7 @@
@@ -67522,7 +68414,15 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      mpe = discreteMaxProduct(discrete_fg);
    } else {
      mpe = DiscreteValues();
-@@ -201,11 +198,13 @@ void HybridBayesTree::prune(const size_t
+@@ -195,17 +192,20 @@ VectorValues HybridBayesTree::optimize(c
+ }
+ 
+ /* ************************************************************************* */
+-void HybridBayesTree::prune(const size_t maxNrLeaves) {
++void HybridBayesTree::prune(const size_t maxNrLeaves,
++                            PruneTiePolicy tiePolicy) {
+   if (!this->roots_.at(0)->conditional()->asDiscrete()) {
+     // Root of the BayesTree is not a discrete clique, so we do nothing.
      return;
    }
  
@@ -67534,12 +68434,99 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -  prunedDiscreteProbs->prune(maxNrLeaves);
 +  // Prune the discrete probabilities and store them back in the root.
 +  auto prunedDiscreteProbs = std::static_pointer_cast<DiscreteConditional>(
-+      discreteProbs->prune(maxNrLeaves));
++      discreteProbs->prune(maxNrLeaves, tiePolicy));
 +  this->roots_.at(0)->conditional() =
 +      std::make_shared<HybridConditional>(prunedDiscreteProbs);
  
    /// Helper struct for pruning the hybrid bayes tree.
    struct HybridPrunerData {
+--- gtsam-no-tbb-4.3.0.orig/gtsam/hybrid/HybridBayesTree.h
++++ gtsam-no-tbb-4.3.0/gtsam/hybrid/HybridBayesTree.h
+@@ -14,6 +14,7 @@
+  * @brief   Hybrid Bayes Tree, the result of eliminating a
+  * HybridJunctionTree
+  * @date Mar 11, 2022
++ * @author Varun Agrawal
+  * @author  Fan Jiang
+  */
+ 
+@@ -117,8 +118,11 @@ class GTSAM_EXPORT HybridBayesTree : pub
+    * @brief Prune the underlying Bayes tree.
+    *
+    * @param maxNumberLeaves The max number of leaf nodes to keep.
++   * @param tiePolicy What to do if pruning has to choose among discrete
++   * assignments with equal probability.
+    */
+-  void prune(const size_t maxNumberLeaves);
++  void prune(const size_t maxNumberLeaves,
++             PruneTiePolicy tiePolicy = PruneTiePolicy::Warn);
+ 
+   /// @}
+ 
+--- gtsam-no-tbb-4.3.0.orig/gtsam/hybrid/HybridConditional.cpp
++++ gtsam-no-tbb-4.3.0/gtsam/hybrid/HybridConditional.cpp
+@@ -183,25 +183,35 @@ std::shared_ptr<Factor> HybridConditiona
+     throw std::runtime_error(
+         "HybridConditional::restrict: conditional type not handled");
+ 
+-  // Case 1: Fully determined, return corresponding Gaussian conditional
++  // Case 1: No discrete parent is assigned a fixed value, so the conditional is
++  // unchanged. Return it without rebuilding its tree of components.
+   auto parentValues = assignment.filter(discreteKeys_);
++  if (parentValues.empty()) {
++    return std::make_shared<HybridConditional>(hgc);
++  }
++
++  // Case 2: Fully determined, return corresponding Gaussian conditional
+   if (parentValues.size() == discreteKeys_.size()) {
+     return std::make_shared<HybridConditional>(hgc->choose(parentValues));
+   }
+ 
+-  // Case 2: Some live parents remain, build a new tree
+-  auto remainingKeys = assignment.missingKeys(discreteKeys_);
+-  if (!remainingKeys.empty()) {
+-    auto newTree = hgc->factors();
+-    for (const auto &[key, value] : parentValues) {
+-      newTree = newTree.choose(key, value);
+-    }
+-    return std::make_shared<HybridConditional>(
+-        std::make_shared<HybridGaussianConditional>(remainingKeys, newTree));
++  // Case 3: Some live parents remain, build a new tree. The stored scalars are
++  // offsets from the original's minimum negLogConstant, so add that minimum
++  // back for the constructor to recover the minimum of the remaining
++  // components, and keep the pruned flag so the result is not pruned again.
++  auto newTree = hgc->factors();
++  for (const auto &[key, value] : parentValues) {
++    newTree = newTree.choose(key, value);
+   }
+-
+-  // Case 3: No changes needed, return original
+-  return std::make_shared<HybridConditional>(hgc);
++  const double negLogConstant = hgc->negLogConstant();
++  auto addNegLogConstant = [negLogConstant](
++                               const GaussianFactorValuePair &pair) {
++    return GaussianFactorValuePair{pair.first, pair.second + negLogConstant};
++  };
++  return std::make_shared<HybridConditional>(
++      std::make_shared<HybridGaussianConditional>(
++          assignment.missingKeys(discreteKeys_),
++          newTree.apply(addNegLogConstant), hgc->pruned()));
+ }
+ 
+ /* ************************************************************************ */
+--- gtsam-no-tbb-4.3.0.orig/gtsam/hybrid/HybridGaussianConditional.cpp
++++ gtsam-no-tbb-4.3.0/gtsam/hybrid/HybridGaussianConditional.cpp
+@@ -270,8 +270,8 @@ KeyVector HybridGaussianConditional::con
+ /* ************************************************************************* */
+ bool HybridGaussianConditional::allFrontalsGiven(
+     const VectorValues &given) const {
+-  for (auto &&kv : given) {
+-    if (given.find(kv.first) == given.end()) {
++  for (Key frontal : frontals()) {
++    if (!given.exists(frontal)) {
+       return false;
+     }
+   }
 --- gtsam-no-tbb-4.3.0.orig/gtsam/hybrid/HybridGaussianConditional.h
 +++ gtsam-no-tbb-4.3.0/gtsam/hybrid/HybridGaussianConditional.h
 @@ -265,6 +265,8 @@ class GTSAM_EXPORT HybridGaussianConditi
@@ -67561,7 +68548,46 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  #include <gtsam/discrete/TableFactor.h>
  #include <gtsam/hybrid/HybridConditional.h>
  #include <gtsam/hybrid/HybridEliminationTree.h>
-@@ -323,7 +322,8 @@ discreteElimination(const HybridGaussian
+@@ -43,6 +42,7 @@
+ #include <gtsam/linear/HessianFactor.h>
+ #include <gtsam/linear/JacobianFactor.h>
+ 
++#include <algorithm>
+ #include <cstddef>
+ #include <iostream>
+ #include <memory>
+@@ -76,9 +76,11 @@ using ResultTree = DecisionTree<Key, Res
+ static const VectorValues kEmpty;
+ 
+ /* ************************************************************************ */
+-// Throw a runtime exception for method specified in string s, and factor f:
++// Throw a runtime exception for method specified in string s, and factor f.
++// f may be null, e.g. a HybridConditional with nothing inside.
+ static void throwRuntimeError(const std::string &s,
+                               const std::shared_ptr<Factor> &f) {
++  if (!f) throw std::runtime_error(s + " found a null factor.");
+   auto &fr = *f;
+   throw std::runtime_error(s + " not implemented for factor type " +
+                            demangle(typeid(fr).name()) + ".");
+@@ -228,7 +230,7 @@ continuousElimination(const HybridGaussi
+       // TODO(dellaert): is this correct? If so explain here.
+     } else if (auto hc = dynamic_pointer_cast<HybridConditional>(f)) {
+       auto gc = hc->asGaussian();
+-      if (!gc) throwRuntimeError("continuousElimination", gc);
++      if (!gc) throwRuntimeError("continuousElimination", hc->inner());
+       gfg.push_back(gc);
+     } else {
+       throwRuntimeError("continuousElimination", f);
+@@ -282,7 +284,7 @@ static DiscreteFactorGraph CollectDiscre
+       // TODO(dellaert): is this correct? If so explain here.
+     } else if (auto hc = dynamic_pointer_cast<HybridConditional>(f)) {
+       auto dc = hc->asDiscrete();
+-      if (!dc) throwRuntimeError("discreteElimination", dc);
++      if (!dc) throwRuntimeError("discreteElimination", hc->inner());
+ #if GTSAM_HYBRID_TIMING
+       gttic_(ConvertConditionalToTableFactor);
+ #endif
+@@ -323,7 +325,8 @@ discreteElimination(const HybridGaussian
      DiscreteFactor::shared_ptr product = dfg.scaledProduct();
  
      TableFactor p = product->toTableFactor();
@@ -67571,9 +68597,151 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
      DiscreteFactor::shared_ptr sum = p.sum(frontalKeys);
  
+@@ -408,6 +411,29 @@ static std::shared_ptr<Factor> createHyb
+ }
+ 
+ /* *******************************************************************************/
++// Eliminate the continuous `keys` from one leaf of the product factor.
++static Result eliminateLeaf(const GaussianFactorGraphValuePair &leaf,
++                            const Ordering &keys) {
++  const auto &[graph, scalar] = leaf;
++
++  // Check if a factor is null
++  auto isNull = [](const GaussianFactor::shared_ptr &ptr) { return !ptr; };
++
++  // If any product contains a pruned factor, prune it here. Done here as it's
++  // non-trivial to do within collectProductFactor.
++  if (graph.empty() || std::any_of(graph.begin(), graph.end(), isNull)) {
++    return {nullptr, 0.0, nullptr, 0.0};
++  }
++
++  // Expensive elimination of product factor.
++  auto [conditional, factor] =
++      EliminatePreferCholesky(graph, keys);  /// <<<<<< MOST COMPUTE IS HERE
++
++  // We pass on the scalar unmodified.
++  return {conditional, conditional->negLogConstant(), factor, scalar};
++}
++
++/* *******************************************************************************/
+ /// Get the discrete keys from the HybridGaussianFactorGraph as DiscreteKeys.
+ static auto GetDiscreteKeys =
+     [](const HybridGaussianFactorGraph &hfg) -> DiscreteKeys {
+@@ -435,41 +461,26 @@ HybridGaussianFactorGraph::eliminate(con
+   gttoc_(HybridCollectProductFactor);
+ #endif
+ 
+-  // Check if a factor is null
+-  auto isNull = [](const GaussianFactor::shared_ptr &ptr) { return !ptr; };
+-
+-  // This is the elimination method on the leaf nodes
+-  bool someContinuousLeft = false;
+-  auto eliminate =
+-      [&](const std::pair<GaussianFactorGraph, double> &pair) -> Result {
+-    const auto &[graph, scalar] = pair;
+-
+-    // If any product contains a pruned factor, prune it here. Done here as it's
+-    // non non-trivial to do within collectProductFactor.
+-    if (graph.empty() || std::any_of(graph.begin(), graph.end(), isNull)) {
+-      return {nullptr, 0.0, nullptr, 0.0};
+-    }
+-
+-    // Expensive elimination of product factor.
+-    auto [conditional, factor] =
+-        EliminatePreferCholesky(graph, keys);  /// <<<<<< MOST COMPUTE IS HERE
+-
+-    // Record whether there any continuous variables left
+-    someContinuousLeft |= !factor->empty();
+-
+-    // We pass on the scalar unmodified.
+-    return {conditional, conditional->negLogConstant(), factor, scalar};
+-  };
+-
+ #if GTSAM_HYBRID_TIMING
+   gttic_(HybridEliminate);
+ #endif
+-  // Perform elimination!
+-  const ResultTree eliminationResults(productFactor, eliminate);
++  // Perform elimination! Leaves are independent, so they can be eliminated in
++  // parallel.
++  const ResultTree eliminationResults =
++      productFactor.parallelMap([&](const GaussianFactorGraphValuePair &leaf) {
++        return eliminateLeaf(leaf, keys);
++      });
+ #if GTSAM_HYBRID_TIMING
+   gttoc_(HybridEliminate);
+ #endif
+ 
++  // Record whether there are any continuous variables left
++  const bool someContinuousLeft = eliminationResults.fold(
++      [](const Result &result, bool someLeft) {
++        return someLeft || (result.factor && !result.factor->empty());
++      },
++      false);
++
+   // If there are no more continuous parents we create a DiscreteFactor with the
+   // error for each discrete choice. Otherwise, create a HybridGaussianFactor
+   // on the separator, taking care to correct for conditional constants.
 --- gtsam-no-tbb-4.3.0.orig/gtsam/hybrid/HybridNonlinearFactor.cpp
 +++ gtsam-no-tbb-4.3.0/gtsam/hybrid/HybridNonlinearFactor.cpp
-@@ -214,7 +214,7 @@ std::shared_ptr<HybridGaussianFactor> Hy
+@@ -95,9 +95,11 @@ HybridNonlinearFactor::HybridNonlinearFa
+ /* *******************************************************************************/
+ AlgebraicDecisionTree<Key> HybridNonlinearFactor::errorTree(
+     const Values& continuousValues) const {
+-  // functor to convert from sharedFactor to double error value.
++  // Functor to convert from sharedFactor to double error value.
++  // Capture `continuousValues` by reference so we don't perform expensive
++  // copies.
+   auto errorFunc =
+-      [continuousValues](const std::pair<sharedFactor, double>& f) {
++      [&continuousValues](const std::pair<sharedFactor, double>& f) {
+         auto [factor, val] = f;
+         return factor ? factor->error(continuousValues) + val
+                       : std::numeric_limits<double>::infinity();
+@@ -134,17 +136,18 @@ void HybridNonlinearFactor::print(const
+   std::cout << (s.empty() ? "" : s + " ");
+   Base::print("", keyFormatter);
+   std::cout << "\nHybridNonlinearFactor\n";
+-  auto valueFormatter = [&keyFormatter](const std::pair<sharedFactor, double>& v) {
+-    auto [factor, val] = v;
+-    if (factor) {
+-      RedirectCout rd;
+-      std::cout << "(val=" << val << ") ";
+-      factor->print("", keyFormatter);
+-      return rd.str();
+-    } else {
+-      return std::string("nullptr");
+-    }
+-  };
++  auto valueFormatter =
++      [&keyFormatter](const std::pair<sharedFactor, double>& v) {
++        auto [factor, val] = v;
++        if (factor) {
++          RedirectCout rd;
++          std::cout << "(val=" << val << ") ";
++          factor->print("", keyFormatter);
++          return rd.str();
++        } else {
++          return std::string("nullptr");
++        }
++      };
+   factors_.print("", keyFormatter, valueFormatter);
+ }
+ 
+@@ -184,9 +187,10 @@ GaussianFactor::shared_ptr HybridNonline
+ /* *******************************************************************************/
+ std::shared_ptr<HybridGaussianFactor> HybridNonlinearFactor::linearize(
+     const Values& continuousValues) const {
+-  // functional to linearize each factor in the decision tree
++  // Functor to linearize each factor in the decision tree.
++  // Capture by reference to avoid copying `continuousValues` every time.
+   auto linearizeDT =
+-      [continuousValues](
++      [&continuousValues](
+           const std::pair<sharedFactor, double>& f) -> GaussianFactorValuePair {
+     auto [factor, val] = f;
+     // Check if valid factor. If not, return null and infinite error.
+@@ -214,11 +218,10 @@ std::shared_ptr<HybridGaussianFactor> Hy
  
  /* *******************************************************************************/
  HybridNonlinearFactor::shared_ptr HybridNonlinearFactor::prune(
@@ -67581,7 +68749,20 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    const DiscreteFactor& discreteProbs) const {
    // Find keys in discreteProbs.keys() but not in this->keys():
    KeySet mine(this->keys().begin(), this->keys().end());
-   KeySet theirs(discreteProbs.keys().begin(),
+-  KeySet theirs(discreteProbs.keys().begin(),
+-                       discreteProbs.keys().end());
++  KeySet theirs(discreteProbs.keys().begin(), discreteProbs.keys().end());
+   std::vector<Key> diff;
+   std::set_difference(theirs.begin(), theirs.end(), mine.begin(), mine.end(),
+                       std::back_inserter(diff));
+@@ -245,7 +248,6 @@ HybridNonlinearFactor::shared_ptr Hybrid
+ /* ************************************************************************ */
+ std::shared_ptr<Factor> HybridNonlinearFactor::restrict(
+     const DiscreteValues& assignment) const {
+-  auto restrictedFactors = factors_.restrict(assignment);
+   auto filtered = assignment.filter(discreteKeys_);
+   if (filtered.size() == discreteKeys_.size()) {
+     auto [nonlinearFactor, val] = factors_(filtered);
 --- gtsam-no-tbb-4.3.0.orig/gtsam/hybrid/HybridNonlinearFactor.h
 +++ gtsam-no-tbb-4.3.0/gtsam/hybrid/HybridNonlinearFactor.h
 @@ -195,11 +195,12 @@ public:
@@ -67600,6 +68781,31 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
    /**
     * @brief Restrict the factor to the given discrete values.
+--- gtsam-no-tbb-4.3.0.orig/gtsam/hybrid/HybridNonlinearFactorGraph.cpp
++++ gtsam-no-tbb-4.3.0/gtsam/hybrid/HybridNonlinearFactorGraph.cpp
+@@ -185,6 +185,9 @@ AlgebraicDecisionTree<Key> HybridNonline
+ 
+   // Iterate over each factor.
+   for (auto& factor : factors_) {
++    // Skip empty slots, e.g. left by remove(), as linearize does.
++    if (!factor) continue;
++
+     if (auto hnf = std::dynamic_pointer_cast<HybridNonlinearFactor>(factor)) {
+       // Compute factor error and add it.
+       result = result + hnf->errorTree(values);
+@@ -199,10 +202,11 @@ AlgebraicDecisionTree<Key> HybridNonline
+       result = result + df->errorTree();
+ 
+     } else {
++      auto& fr = *factor;  // dereference to avoid clang warning
+       throw std::runtime_error(
+           "HybridNonlinearFactorGraph::errorTree(Values) not implemented for "
+           "factor type " +
+-          demangle(typeid(factor).name()) + ".");
++          demangle(typeid(fr).name()) + ".");
+     }
+   }
+ 
 --- gtsam-no-tbb-4.3.0.orig/gtsam/hybrid/HybridNonlinearISAM.cpp
 +++ gtsam-no-tbb-4.3.0/gtsam/hybrid/HybridNonlinearISAM.cpp
 @@ -15,7 +15,6 @@
@@ -67627,6 +68833,135 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
      isam_.clear();
  
+--- gtsam-no-tbb-4.3.0.orig/gtsam/hybrid/HybridSmoother.cpp
++++ gtsam-no-tbb-4.3.0/gtsam/hybrid/HybridSmoother.cpp
+@@ -19,9 +19,11 @@
+ #include <gtsam/hybrid/HybridSmoother.h>
+ 
+ #include <algorithm>
++#include <cassert>
+ #include <unordered_set>
+ 
+ // #define DEBUG_SMOOTHER
++
+ namespace gtsam {
+ 
+ /* ************************************************************************* */
+@@ -142,7 +144,8 @@ void HybridSmoother::update(const Hybrid
+ #endif
+ 
+   if (marginalThreshold_) {
+-    // Remove fixed values for discrete keys which are introduced in newFactors
++    // Reintroduce discrete keys for previously fixed values.
++    // These discrete keys are introduced in newFactors.
+     updatedGraph = removeFixedValues(updatedGraph, newFactors);
+   }
+ 
+@@ -157,14 +160,6 @@ void HybridSmoother::update(const Hybrid
+   gttoc_(HybridSmootherEliminate);
+ #endif
+ 
+-#ifdef DEBUG_SMOOTHER_DETAIL
+-  for (auto conditional : bayesNetFragment) {
+-    auto e = std::dynamic_pointer_cast<HybridConditional::BaseConditional>(
+-        conditional);
+-    GTSAM_PRINT(*e);
+-  }
+-#endif
+-
+ #ifdef DEBUG_SMOOTHER
+   // Print discrete keys in the bayesNetFragment:
+   std::cout << "Discrete keys in bayesNetFragment: ";
+@@ -182,10 +177,45 @@ void HybridSmoother::update(const Hybrid
+     // all the conditionals with the same keys in bayesNetFragment.
+     DiscreteValues newlyFixedValues;
+     bayesNetFragment = bayesNetFragment.prune(*maxNrLeaves, marginalThreshold_,
+-                                              &newlyFixedValues);
++                                              &newlyFixedValues, tiePolicy_);
+     // Insert or assign so it updates existing fixed values
+     // instead of replacing them.
+     fixedValues_.insert_or_assign(newlyFixedValues);
++
++    // Pruning only restricted the conditionals that were just eliminated.
++    // Older conditionals (hybrid and discrete) that pruning didn't touch
++    // can still depend on a newly fixed mode, so we restrict them to the fixed
++    // value as well. Otherwise they keep components for all values of the mode,
++    // and choosing among them fails, or contradicts the fixed value, because
++    // the mode no longer appears in any discrete conditional.
++    if (!newlyFixedValues.empty()) {
++      for (auto& conditional : hybridBayesNet_) {
++        // Check if previous conditional has newly fixed discrete key, and only
++        // restrict if it does so we don't unnecessarily reallocate.
++        const DiscreteKeys& modes = conditional->discreteKeys();
++        const bool dependsOnFixedMode = std::any_of(
++            modes.begin(), modes.end(), [&](const DiscreteKey& mode) {
++              return newlyFixedValues.count(mode.first) > 0;
++            });
++        // This conditional doesn't need to be updated so continue on.
++        if (!dependsOnFixedMode) continue;
++
++        if (conditional->isHybrid()) {
++          conditional = std::static_pointer_cast<HybridConditional>(
++              conditional->restrict(newlyFixedValues));
++        } else if (auto discrete = conditional->asDiscrete()) {
++          // A fixed mode can only be a parent here and the conditional with it
++          // as a frontal was part of this update.
++          // `choose` would silently ignore a fixed frontal, so check the
++          // assumption in debug builds.
++          assert(std::none_of(
++              discrete->beginFrontals(), discrete->endFrontals(),
++              [&](Key key) { return newlyFixedValues.count(key) > 0; }));
++          conditional = std::make_shared<HybridConditional>(
++              discrete->choose(newlyFixedValues));
++        }
++      }
++    }
+ #if GTSAM_HYBRID_TIMING
+     gttoc_(HybridSmootherPrune);
+ #endif
+@@ -200,14 +230,6 @@ void HybridSmoother::update(const Hybrid
+   std::cout << std::endl << std::endl;
+ #endif
+ 
+-#ifdef DEBUG_SMOOTHER_DETAIL
+-  for (auto conditional : bayesNetFragment) {
+-    auto c = std::dynamic_pointer_cast<HybridConditional::BaseConditional>(
+-        conditional);
+-    GTSAM_PRINT(*c);
+-  }
+-#endif
+-
+   // Add the partial bayes net to the posterior bayes net.
+   hybridBayesNet_.add(bayesNetFragment);
+ }
+--- gtsam-no-tbb-4.3.0.orig/gtsam/hybrid/HybridSmoother.h
++++ gtsam-no-tbb-4.3.0/gtsam/hybrid/HybridSmoother.h
+@@ -33,18 +33,22 @@ class GTSAM_EXPORT HybridSmoother {
+   HybridBayesNet hybridBayesNet_;
+   /// The threshold above which we make a decision about a mode.
+   std::optional<double> marginalThreshold_;
++  /// What pruning does when it has to choose among equally likely modes.
++  PruneTiePolicy tiePolicy_;
+   DiscreteValues fixedValues_;
+ 
+  public:
+   /**
+    * @brief Constructor
+    *
+-   * @param removeDeadModes Flag indicating whether to remove dead modes.
+    * @param marginalThreshold The threshold above which a mode gets assigned a
+    * value and is considered "dead". 0.99 is a good starting value.
++   * @param tiePolicy What pruning in update() does when it has to choose among
++   * discrete assignments with equal probability.
+    */
+-  HybridSmoother(const std::optional<double> marginalThreshold = {})
+-      : marginalThreshold_(marginalThreshold) {}
++  HybridSmoother(const std::optional<double> marginalThreshold = {},
++                 PruneTiePolicy tiePolicy = PruneTiePolicy::Warn)
++      : marginalThreshold_(marginalThreshold), tiePolicy_(tiePolicy) {}
+ 
+   /// Return fixed values:
+   const DiscreteValues& fixedValues() const { return fixedValues_; }
 --- gtsam-no-tbb-4.3.0.orig/gtsam/hybrid/doc/HybridNonlinearFactor.ipynb
 +++ gtsam-no-tbb-4.3.0/gtsam/hybrid/doc/HybridNonlinearFactor.ipynb
 @@ -197,7 +197,6 @@
@@ -67664,6 +68999,39 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
          "# Check Grippy mode\n",
          "assignment1 = DiscreteValues()\n",
          "assignment1[D(0)] = 1  # Grippy mode\n",
+--- gtsam-no-tbb-4.3.0.orig/gtsam/hybrid/hybrid.i
++++ gtsam-no-tbb-4.3.0/gtsam/hybrid/hybrid.i
+@@ -243,6 +243,9 @@ virtual class HybridBayesTree {
+   gtsam::HybridValues optimize() const;
+   gtsam::VectorValues optimize(const gtsam::DiscreteValues& assignment) const;
+ 
++  void prune(const size_t maxNumberLeaves,
++             gtsam::PruneTiePolicy tiePolicy = gtsam::PruneTiePolicy::Warn);
++
+   gtsam::GaussianBayesTree choose(const gtsam::DiscreteValues& assignment) const;
+   double error(const gtsam::HybridValues& values) const;
+   gtsam::DiscreteValues mpe() const;
+@@ -296,7 +299,8 @@ class HybridBayesNet {
+   gtsam::HybridBayesNet prune(
+       size_t maxNrLeaves,
+       const std::optional<double>& marginalThreshold = std::nullopt,
+-      gtsam::DiscreteValues@ fixedValues = nullptr) const;
++      gtsam::DiscreteValues@ fixedValues = nullptr,
++      gtsam::PruneTiePolicy tiePolicy = gtsam::PruneTiePolicy::Warn) const;
+ 
+   void print(string s = "HybridBayesNet\n",
+              const gtsam::KeyFormatter& keyFormatter =
+@@ -540,7 +544,9 @@ class HybridNonlinearFactor : gtsam::Hyb
+ 
+ #include <gtsam/hybrid/HybridSmoother.h>
+ class HybridSmoother {
+-  HybridSmoother(const std::optional<double> marginalThreshold = std::nullopt);
++  HybridSmoother(
++      const std::optional<double> marginalThreshold = std::nullopt,
++      gtsam::PruneTiePolicy tiePolicy = gtsam::PruneTiePolicy::Warn);
+ 
+   const gtsam::DiscreteValues& fixedValues() const;
+   void reInitialize(gtsam::HybridBayesNet& hybridBayesNet);
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam/hybrid/tests/.clang-tidy
 @@ -0,0 +1,4 @@
@@ -67911,7 +69279,29 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
  using namespace std;
  using namespace gtsam;
-@@ -516,14 +515,15 @@ TEST(HybridBayesNet, UpdateDiscreteCondi
+@@ -456,6 +455,21 @@ TEST(HybridBayesNet, RemoveDeadNodes) {
+ }
+ 
+ /* ****************************************************************************/
++// Check that the tie policy reaches the discrete pruning: with two uniform
++// binary modes, pruning to 2 must choose among 4 equally likely assignments.
++TEST(HybridBayesNet, PruneTiePolicy) {
++  HybridBayesNet bayesNet;
++  bayesNet.emplace_shared<DiscreteConditional>(DiscreteKey(M(0), 2), "1/1");
++  bayesNet.emplace_shared<DiscreteConditional>(DiscreteKey(M(1), 2), "1/1");
++
++  CHECK_EXCEPTION(bayesNet.prune(2, {}, nullptr, PruneTiePolicy::Throw),
++                  std::runtime_error);
++  const HybridBayesNet pruned =
++      bayesNet.prune(2, {}, nullptr, PruneTiePolicy::Ignore);
++  LONGS_EQUAL(1, pruned.size());
++}
++
++/* ****************************************************************************/
+ // Test Bayes net error and log-probability after pruning
+ TEST(HybridBayesNet, ErrorAfterPruning) {
+   using namespace hbn_error;
+@@ -516,14 +530,15 @@ TEST(HybridBayesNet, UpdateDiscreteCondi
    }
  
    size_t maxNrLeaves = 3;
@@ -67931,7 +69321,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  #endif
  
    // regression
-@@ -552,12 +552,11 @@ TEST(HybridBayesNet, UpdateDiscreteCondi
+@@ -552,12 +567,11 @@ TEST(HybridBayesNet, UpdateDiscreteCondi
    // Get the pruned discrete conditionals as an AlgebraicDecisionTree
    CHECK(pruned.at(4)->asDiscrete());
    auto pruned_discrete_conditionals = pruned.at(4)->asDiscrete();
@@ -67947,7 +69337,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  }
  
  /* ****************************************************************************/
-@@ -592,44 +591,29 @@ TEST(HybridBayesNet, Sampling) {
+@@ -592,44 +606,29 @@ TEST(HybridBayesNet, Sampling) {
    // Set up sampling
    std::mt19937_64 gen(11);
  
@@ -68013,6 +69403,116 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  }
  
  /* ****************************************************************************/
+--- gtsam-no-tbb-4.3.0.orig/gtsam/hybrid/tests/testHybridBayesTree.cpp
++++ gtsam-no-tbb-4.3.0/gtsam/hybrid/tests/testHybridBayesTree.cpp
+@@ -25,6 +25,7 @@
+ #include <gtsam/hybrid/HybridGaussianISAM.h>
+ #include <gtsam/inference/DotWriter.h>
+ 
++#include <cmath>
+ #include <numeric>
+ 
+ #include "DiscreteFixture.h"
+@@ -536,6 +537,99 @@ TEST(HybridBayesTree, Dot) {
+ }
+ 
+ /* ************************************************************************* */
++namespace prune_fixture {
++
++/*
++ * Hybrid graph on x0 and binary modes m0, m1: a unit prior on x0, a unit
++ * measurement of x0 whose mean is 2 when m0 = 0 and 0 when m0 = 1, and a joint
++ * discrete factor on (m0, m1) given by `table`. Elimination gives a discrete
++ * root clique on (m0, m1) and a hybrid clique x0 | m0.
++ *
++ * Eliminating x0 weights each mode by exp(-min over x0 of the Gaussian error),
++ * since both modes share one noise model and hence one normalization constant.
++ * For mean mu the error is x0^2 / 2 + (x0 - mu)^2 / 2, minimized at mu / 2 with
++ * value mu^2 / 4, so the weights are exp(-1) for m0 = 0 and 1 for m0 = 1, and
++ * P(m0, m1) is proportional to table(m0, m1) * weight(m0).
++ */
++HybridGaussianFactorGraph GetGraph(const std::string& table) {
++  HybridGaussianFactorGraph graph;
++  const auto model = noiseModel::Isotropic::Sigma(1, 1.0);
++  graph.emplace_shared<JacobianFactor>(X(0), I_1x1, Vector1(0.0), model);
++  std::vector<GaussianFactor::shared_ptr> components{
++      std::make_shared<JacobianFactor>(X(0), I_1x1, Vector1(2.0), model),
++      std::make_shared<JacobianFactor>(X(0), I_1x1, Vector1(0.0), model)};
++  graph.emplace_shared<HybridGaussianFactor>(m0, components);
++  graph.emplace_shared<DecisionTreeFactor>(DiscreteKeys{m0, m1}, table);
++  return graph;
++}
++
++// Probability the root clique assigns to (m0, m1) = (mode0, mode1).
++double RootProbability(const HybridBayesTree& bayesTree, size_t mode0,
++                       size_t mode1) {
++  DiscreteValues assignment{{M(0), mode0}, {M(1), mode1}};
++  return bayesTree[M(0)]->conditional()->asDiscrete()->evaluate(assignment);
++}
++
++// With table [1 2 3 4], P(m0, m1) is proportional to [e^-1, 2e^-1, 3, 4], so
++// pruning to 2 keeps (1, 0) and (1, 1), renormalizes them to 3/7 and 4/7,
++// removes the m0 = 0 component of x0 | m0, and leaves the MPE (1, 1)
++// unchanged. There are no ties, so Throw passes.
++TEST(HybridBayesTree, PruneKeepsMostProbable) {
++  HybridBayesTree::shared_ptr bayesTree =
++      GetGraph("1 2 3 4").eliminateMultifrontal();
++  EXPECT_LONGS_EQUAL(2, bayesTree->size());
++  EXPECT_LONGS_EQUAL(
++      2, (*bayesTree)[X(0)]->conditional()->asHybrid()->nrComponents());
++  const double weight0 = std::exp(-1.0);
++  const double normalizer = 3.0 * weight0 + 7.0;
++  EXPECT_DOUBLES_EQUAL(weight0 / normalizer,
++                       RootProbability(*bayesTree, 0, 0), 1e-9);
++  EXPECT_DOUBLES_EQUAL(4.0 / normalizer, RootProbability(*bayesTree, 1, 1),
++                       1e-9);
++  const DiscreteValues expectedMPE{{M(0), 1}, {M(1), 1}};
++  EXPECT(assert_equal(expectedMPE, bayesTree->mpe()));
++
++  bayesTree->prune(2, PruneTiePolicy::Throw);
++
++  EXPECT_DOUBLES_EQUAL(0.0, RootProbability(*bayesTree, 0, 0), 1e-9);
++  EXPECT_DOUBLES_EQUAL(0.0, RootProbability(*bayesTree, 0, 1), 1e-9);
++  EXPECT_DOUBLES_EQUAL(3.0 / 7.0, RootProbability(*bayesTree, 1, 0), 1e-9);
++  EXPECT_DOUBLES_EQUAL(4.0 / 7.0, RootProbability(*bayesTree, 1, 1), 1e-9);
++  const auto hybrid = (*bayesTree)[X(0)]->conditional()->asHybrid();
++  EXPECT(hybrid->pruned());
++  EXPECT_LONGS_EQUAL(1, hybrid->nrComponents());
++  EXPECT(!hybrid->choose({{M(0), 0}}));
++  EXPECT(assert_equal(expectedMPE, bayesTree->mpe()));
++}
++
++// With a uniform table, P(m0, m1) is proportional to [e^-1, e^-1, 1, 1], so
++// pruning to 1 has to choose between the equally likely (1, 0) and (1, 1).
++// Throw must raise before modifying the tree; Ignore must keep one of them
++// with probability 1 and remove the m0 = 0 component of x0 | m0.
++TEST(HybridBayesTree, PruneTiePolicy) {
++  const HybridGaussianFactorGraph graph = GetGraph("1 1 1 1");
++  HybridBayesTree::shared_ptr bayesTree = graph.eliminateMultifrontal();
++
++  CHECK_EXCEPTION(bayesTree->prune(1, PruneTiePolicy::Throw),
++                  std::runtime_error);
++  EXPECT(assert_equal(*graph.eliminateMultifrontal(), *bayesTree));
++
++  bayesTree->prune(1, PruneTiePolicy::Ignore);
++  EXPECT_DOUBLES_EQUAL(0.0, RootProbability(*bayesTree, 0, 0), 1e-9);
++  EXPECT_DOUBLES_EQUAL(0.0, RootProbability(*bayesTree, 0, 1), 1e-9);
++  EXPECT_DOUBLES_EQUAL(1.0,
++                       RootProbability(*bayesTree, 1, 0) +
++                           RootProbability(*bayesTree, 1, 1),
++                       1e-9);
++  EXPECT(RootProbability(*bayesTree, 1, 0) == 0.0 ||
++         RootProbability(*bayesTree, 1, 1) == 0.0);
++  EXPECT_LONGS_EQUAL(
++      1, (*bayesTree)[X(0)]->conditional()->asHybrid()->nrComponents());
++}
++
++}  // namespace prune_fixture
++/* ************************************************************************* */
++
+ int main() {
+   TestResult tr;
+   return TestRegistry::runAllTests(tr);
 --- gtsam-no-tbb-4.3.0.orig/gtsam/hybrid/tests/testHybridEstimation.cpp
 +++ gtsam-no-tbb-4.3.0/gtsam/hybrid/tests/testHybridEstimation.cpp
 @@ -18,8 +18,8 @@
@@ -68051,6 +69551,104 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    EXPECT(assert_equal(expected, *dc2, 1e-9));
  }
  
+--- gtsam-no-tbb-4.3.0.orig/gtsam/hybrid/tests/testHybridGaussianConditional.cpp
++++ gtsam-no-tbb-4.3.0/gtsam/hybrid/tests/testHybridGaussianConditional.cpp
+@@ -30,6 +30,7 @@
+ #include <gtsam/linear/GaussianConditional.h>
+ 
+ #include <memory>
++#include <tuple>
+ #include <vector>
+ 
+ // Include for test suite
+@@ -143,6 +144,15 @@ TEST(HybridGaussianConditional, Likeliho
+ }
+ 
+ /* ************************************************************************* */
++/// Check that likelihood rejects values missing a frontal variable.
++TEST(HybridGaussianConditional, LikelihoodMissingFrontal) {
++  using namespace equal_constants;
++  const VectorValues parentsOnly{{X(0), Vector1(5.0)}};
++  CHECK_EXCEPTION(hybrid_conditional.likelihood(parentsOnly),
++                  std::runtime_error);
++}
++
++/* ************************************************************************* */
+ namespace mode_dependent_constants {
+ // Create a HybridGaussianConditional with mode-dependent noise models.
+ // 0 is low-noise, 1 is high-noise.
+@@ -343,6 +353,71 @@ TEST(HybridGaussianConditional, Restrict
+   EXPECT(gaussian->asGaussian());
+ }
+ 
++// Restricting on no modes, or only on modes the conditional does not depend
++// on, returns the original conditional rather than a rebuilt copy.
++TEST(HybridGaussianConditional, RestrictUnrelatedModes) {
++  const auto hc =
++      std::make_shared<HybridConditional>(two_mode_measurement::hgc);
++
++  const auto noModes =
++      std::dynamic_pointer_cast<HybridConditional>(hc->restrict({}));
++  CHECK(noModes);
++  EXPECT(noModes->asHybrid() == two_mode_measurement::hgc);
++
++  const auto unrelatedMode =
++      std::dynamic_pointer_cast<HybridConditional>(hc->restrict({{M(7), 1}}));
++  CHECK(unrelatedMode);
++  EXPECT(unrelatedMode->asHybrid() == two_mode_measurement::hgc);
++}
++
++// Restricting some but not all modes sets negLogConstant to the minimum over
++// the remaining components, keeping the conditional invariants intact.
++TEST(HybridGaussianConditional, RestrictPartialNegLogConstant) {
++  using two_mode_measurement::gcs;
++  const auto hc =
++      std::make_shared<HybridConditional>(two_mode_measurement::hgc);
++
++  // Each case: the assigned mode, the mode left free, and the index of the
++  // remaining component with the smallest sigma. M(1)=0 leaves sigmas 1 and 2;
++  // M(2)=1 leaves sigmas 2 and 4.
++  const std::vector<std::tuple<DiscreteValues, Key, size_t>> cases{
++      {{{M(1), 0}}, M(2), 0}, {{{M(2), 1}}, M(1), 1}};
++  for (const auto &[assignment, freeMode, smallest] : cases) {
++    const auto restricted =
++        std::dynamic_pointer_cast<HybridConditional>(hc->restrict(assignment));
++    CHECK(restricted && restricted->isHybrid());
++    const auto hybrid = restricted->asHybrid();
++    EXPECT_DOUBLES_EQUAL(gcs[smallest]->negLogConstant(),
++                         hybrid->negLogConstant(), 1e-9);
++
++    // Each remaining component keeps its density, and the result satisfies
++    // logProbability == -(negLogConstant + error).
++    for (size_t mode = 0; mode < 2; mode++) {
++      DiscreteValues modes = assignment;
++      modes[freeMode] = mode;
++      const HybridValues values{VectorValues{{Z(0), Vector1(2.5)}}, modes};
++      EXPECT_DOUBLES_EQUAL(two_mode_measurement::hgc->logProbability(values),
++                           hybrid->logProbability(values), 1e-9);
++      EXPECT(HybridGaussianConditional::CheckInvariants(*hybrid, values));
++    }
++  }
++}
++
++// Restricting some but not all modes of a pruned conditional keeps it marked
++// as pruned, so a HybridBayesTree does not prune it again.
++TEST(HybridGaussianConditional, RestrictPartialKeepsPruned) {
++  const DiscreteKeys modes = two_mode_measurement::modes;
++  const DecisionTreeFactor uniform(modes, std::vector<double>{1, 1, 1, 1});
++  const auto pruned = two_mode_measurement::hgc->prune(
++      DiscreteConditional(modes.size(), uniform));
++  CHECK(pruned && pruned->pruned());
++
++  const auto restricted = std::dynamic_pointer_cast<HybridConditional>(
++      HybridConditional(pruned).restrict({{M(1), 0}}));
++  CHECK(restricted && restricted->isHybrid());
++  EXPECT(restricted->asHybrid()->pruned());
++}
++
+ /* ************************************************************************* */
+ int main() {
+   TestResult tr;
 --- gtsam-no-tbb-4.3.0.orig/gtsam/hybrid/tests/testHybridGaussianFactorGraph.cpp
 +++ gtsam-no-tbb-4.3.0/gtsam/hybrid/tests/testHybridGaussianFactorGraph.cpp
 @@ -25,9 +25,9 @@
@@ -68064,7 +69662,31 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  #include <gtsam/hybrid/HybridBayesNet.h>
  #include <gtsam/hybrid/HybridConditional.h>
  #include <gtsam/hybrid/HybridFactor.h>
-@@ -644,7 +644,7 @@ TEST(HybridGaussianFactorGraph, Eliminat
+@@ -39,6 +39,7 @@
+ #include <gtsam/inference/BayesNet.h>
+ #include <gtsam/inference/Key.h>
+ #include <gtsam/inference/Symbol.h>
++#include <gtsam/linear/HessianFactor.h>
+ #include <gtsam/linear/JacobianFactor.h>
+ 
+ #include <cstddef>
+@@ -95,6 +96,15 @@ TEST(HybridGaussianFactorGraph, Eliminat
+ }
+ 
+ /* ************************************************************************* */
++// Eliminating a HybridConditional with nothing inside throws, instead of
++// dereferencing the missing conditional to name its type.
++TEST(HybridGaussianFactorGraph, EliminateEmptyConditional) {
++  HybridGaussianFactorGraph hfg;
++  hfg.push_back(std::make_shared<HybridConditional>());
++  CHECK_EXCEPTION(EliminateHybrid(hfg, Ordering{M(0)}), std::runtime_error);
++}
++
++/* ************************************************************************* */
+ TEST(HybridGaussianFactorGraph, hybridEliminationOneFactor) {
+   HybridGaussianFactorGraph hfg;
+   hfg.add(HybridGaussianFactor(m1, two_component_fixture::components(X(1))));
+@@ -644,7 +654,7 @@ TEST(HybridGaussianFactorGraph, Eliminat
        mode, std::vector{conditional0, conditional1});
  
    // Add prior on mode.
@@ -68073,7 +69695,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
    // Test elimination
    const auto posterior = fg.eliminateSequential();
-@@ -694,7 +694,7 @@ TEST(HybridGaussianFactorGraph, Eliminat
+@@ -694,7 +704,7 @@ TEST(HybridGaussianFactorGraph, Eliminat
        m1, std::vector{conditional0, conditional1});
  
    // Add prior on m1.
@@ -68082,7 +69704,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
    // Test elimination
    const auto posterior = fg.eliminateSequential();
-@@ -730,9 +730,7 @@ TEST(HybridGaussianFactorGraph, Eliminat
+@@ -730,9 +740,7 @@ TEST(HybridGaussianFactorGraph, Eliminat
        mode, std::vector{conditional0, conditional1});
  
    // Add prior on mode.
@@ -68093,6 +69715,50 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
    // Test elimination
    const auto posterior = fg.eliminateSequential();
+@@ -841,6 +849,43 @@ TEST(HybridGaussianFactorGraph, Eliminat
+   EXPECT(ratioTest(bn, measurements, *posterior));
+ }
+ 
++/* ****************************************************************************/
++// Check that every leaf's elimination result lands at its own assignment when
++// there are enough leaves (2^7 = 128) to be eliminated in parallel under TBB.
++TEST(HybridGaussianFactorGraph, EliminateManyLeaves) {
++  // Each mode shifts the prior mean on x0 by a different power of two, so
++  // every assignment yields a different conditional and leftover factor.
++  HybridGaussianFactorGraph hfg;
++  DiscreteKeys modes;
++  for (size_t i = 0; i < 7; ++i) {
++    modes.emplace_back(M(i), 2);
++    hfg.add(HybridGaussianFactor(
++        modes.back(),
++        {std::make_shared<JacobianFactor>(X(0), I_1x1, Vector1(0.0)),
++         std::make_shared<JacobianFactor>(
++             X(0), I_1x1, Vector1(static_cast<double>(1 << i)))}));
++  }
++  hfg.add(JacobianFactor(X(0), I_1x1, X(1), -I_1x1, Vector1(0.0)));
++
++  const auto [conditional, factor] = hfg.eliminate(Ordering{X(0)});
++  const auto hybridConditional = conditional->asHybrid();
++  const auto hybridFactor =
++      std::dynamic_pointer_cast<HybridGaussianFactor>(factor);
++  CHECK(hybridConditional && hybridFactor);
++
++  for (const DiscreteValues &assignment :
++       DiscreteValues::CartesianProduct(modes)) {
++    const auto [expectedConditional, expectedFactor] =
++        EliminatePreferCholesky(hfg.choose(assignment), Ordering{X(0)});
++    const auto actualConditional = hybridConditional->choose(assignment);
++    EXPECT(assert_equal(*expectedConditional, *actualConditional));
++    // GaussianConditional::equals ignores d, which is what differs here.
++    EXPECT(assert_equal(Vector(expectedConditional->d()),
++                        Vector(actualConditional->d())));
++    EXPECT(assert_equal(*expectedFactor, *(*hybridFactor)(assignment).first));
++  }
++}
++
+ /* ************************************************************************* */
+ int main() {
+   TestResult tr;
 --- gtsam-no-tbb-4.3.0.orig/gtsam/hybrid/tests/testHybridGaussianISAM.cpp
 +++ gtsam-no-tbb-4.3.0/gtsam/hybrid/tests/testHybridGaussianISAM.cpp
 @@ -17,9 +17,9 @@
@@ -68240,6 +69906,63 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
    EXPECT(assert_equal(expected_m1, actual_m1));
  }
+--- gtsam-no-tbb-4.3.0.orig/gtsam/hybrid/tests/testHybridNonlinearFactor.cpp
++++ gtsam-no-tbb-4.3.0/gtsam/hybrid/tests/testHybridNonlinearFactor.cpp
+@@ -150,6 +150,54 @@ TEST(HybridNonlinearFactor, Restrict) {
+ }
+ 
+ /* ************************************************************************* */
++namespace test_hnf_values_copy {
++// A manifold value that counts its copies, so a test can detect when a
++// function clones the Values container holding it.
++struct CopyCounter {
++  inline static int copies = 0;
++  inline constexpr static auto dimension = 0;
++  CopyCounter() = default;
++  CopyCounter(const CopyCounter&) { ++copies; }
++  CopyCounter& operator=(const CopyCounter&) = default;
++  void print(const std::string& = "") const {}
++  bool equals(const CopyCounter&, double = 1e-9) const { return true; }
++  size_t dim() const { return 0; }
++  CopyCounter retract(const Vector&, OptionalJacobian<0, 0> = {},
++                      OptionalJacobian<0, 0> = {}) const {
++    return {};
++  }
++  Vector localCoordinates(const CopyCounter&, OptionalJacobian<0, 0> = {},
++                          OptionalJacobian<0, 0> = {}) const {
++    return Vector();
++  }
++};
++}  // namespace test_hnf_values_copy
++
++template <>
++struct gtsam::traits<test_hnf_values_copy::CopyCounter>
++    : public internal::Manifold<test_hnf_values_copy::CopyCounter> {};
++
++// errorTree and linearize evaluate every leaf against the given Values without
++// copying it: a copy per call clones all variables, which grows with the
++// problem size rather than with the factor.
++TEST(HybridNonlinearFactor, DoesNotCopyValues) {
++  using namespace test_hnf_values_copy;
++  auto hybridFactor = getHybridNonlinearFactor();
++
++  Values continuousValues;
++  continuousValues.insert<double>(X(1), 0);
++  continuousValues.insert<double>(X(2), 1);
++  continuousValues.insert(X(3), CopyCounter());
++
++  CopyCounter::copies = 0;
++  hybridFactor.errorTree(continuousValues);
++  EXPECT_LONGS_EQUAL(0, CopyCounter::copies);
++
++  hybridFactor.linearize(continuousValues);
++  EXPECT_LONGS_EQUAL(0, CopyCounter::copies);
++}
++
++/* ************************************************************************* */
+ int main() {
+   TestResult tr;
+   return TestRegistry::runAllTests(tr);
 --- gtsam-no-tbb-4.3.0.orig/gtsam/hybrid/tests/testHybridNonlinearFactorGraph.cpp
 +++ gtsam-no-tbb-4.3.0/gtsam/hybrid/tests/testHybridNonlinearFactorGraph.cpp
 @@ -18,9 +18,9 @@
@@ -68253,7 +69976,40 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  #include <gtsam/geometry/Pose2.h>
  #include <gtsam/hybrid/HybridEliminationTree.h>
  #include <gtsam/hybrid/HybridFactor.h>
-@@ -513,8 +513,7 @@ TEST(HybridNonlinearFactorGraph, Full_El
+@@ -243,6 +243,32 @@ TEST(HybridNonlinearFactorGraph, ErrorTr
+   EXPECT(assert_equal(expected_error, error_tree, 1e-7));
+ }
+ 
++/* ************************************************************************* */
++// errorTree rejects a factor it cannot evaluate, and the message names that
++// factor's type rather than the type of the pointer holding it.
++TEST(HybridNonlinearFactorGraph, ErrorTreeUnsupportedFactor) {
++  HybridNonlinearFactorGraph graph;
++  graph.push_back(std::make_shared<JacobianFactor>(X(0), I_1x1, Vector1(0.0)));
++
++  try {
++    graph.errorTree(Values());
++    CHECK(false);
++  } catch (const std::runtime_error &error) {
++    const std::string message = error.what();
++    EXPECT(message.find("JacobianFactor") != std::string::npos);
++    EXPECT(message.find("shared_ptr") == std::string::npos);
++  }
++}
++
++/* ************************************************************************* */
++// errorTree skips empty factor slots, as linearize does.
++TEST(HybridNonlinearFactorGraph, ErrorTreeSkipsNullFactors) {
++  HybridNonlinearFactorGraph graph;
++  graph.resize(1);
++  EXPECT(
++      assert_equal(AlgebraicDecisionTree<Key>(0.0), graph.errorTree(Values())));
++}
++
+ /****************************************************************************
+  * Test construction of switching-like hybrid factor graph.
+  */
+@@ -513,8 +539,7 @@ TEST(HybridNonlinearFactorGraph, Full_El
    // P(m1)
    EXPECT(hybridBayesNet->at(4)->frontals() == KeyVector{M(1)});
    EXPECT_LONGS_EQUAL(0, hybridBayesNet->at(4)->nrParents());
@@ -68263,7 +70019,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    EXPECT(DiscreteConditional(dtc.nrFrontals(), dtc.toDecisionTreeFactor())
               .equals(*discreteBayesNet.at(1)));
  }
-@@ -1066,8 +1065,8 @@ TEST(HybridNonlinearFactorGraph, Differe
+@@ -1066,8 +1091,8 @@ TEST(HybridNonlinearFactorGraph, Differe
    DiscreteValues dv0{{M(1), 0}};
    DiscreteValues dv1{{M(1), 1}};
  
@@ -68342,6 +70098,120 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  #endif
  
    // Get the continuous delta update as well as
+@@ -203,8 +211,9 @@ TEST(HybridSmoother, DeadModeRemoval) {
+   Switching switching = InitializeEstimationProblem(
+       K, 0.1, 0.1, measurements, "1/1 1/1", &graph, &initial);
+ 
+-  // Smoother with dead mode removal enabled.
+-  HybridSmoother smoother(true);
++  // Smoother with dead mode removal enabled: a mode is fixed once one of its
++  // values has a marginal probability above 0.99.
++  HybridSmoother smoother(0.99);
+ 
+   constexpr size_t maxNrLeaves = 3;
+   for (size_t k = 1; k < K; k++) {
+@@ -220,9 +229,12 @@ TEST(HybridSmoother, DeadModeRemoval) {
+     graph.resize(0);
+   }
+ 
+-  // Get the continuous delta update as well as
+-  // the optimal discrete assignment.
+-  HybridValues delta = smoother.hybridBayesNet().optimize();
++  // Every mode is decisive in this example, so all of them get fixed.
++  EXPECT_LONGS_EQUAL(K - 1, smoother.fixedValues().size());
++
++  // Get the continuous delta update as well as the optimal discrete
++  // assignment, which includes the fixed modes.
++  HybridValues delta = smoother.optimize();
+ 
+   // Check discrete assignment
+   DiscreteValues expected_discrete;
+@@ -240,6 +252,85 @@ TEST(HybridSmoother, DeadModeRemoval) {
+   EXPECT(assert_equal(expected_continuous, result));
+ }
+ 
++/****************************************************************************/
++// Fixing a mode should also remove it from older conditionals that the update
++// did not re-eliminate. Here the second update fixes m0, but P(x0 | x1, m0)
++// from the first update is not part of it.
++TEST(HybridSmoother, FixedModeRemovedFromOlderConditionals) {
++  using namespace estimation_fixture;
++
++  const size_t K = 3;
++  HybridNonlinearFactorGraph graph;
++  Values initial;
++  Switching switching = InitializeEstimationProblem(
++      K, 0.3, 0.3, {0.0, 0.0, 0.0}, "1/1 1/1", &graph, &initial);
++
++  HybridSmoother smoother(0.99);
++  constexpr size_t maxNrLeaves = 2;
++  for (size_t k = 1; k < K; k++) {
++    if (k > 1) graph.push_back(switching.modeChain.at(k - 1));  // Mode chain
++    graph.push_back(switching.binaryFactors.at(k - 1));         // Motion Model
++    graph.push_back(switching.unaryFactors.at(k));              // Measurement
++    initial.insert(X(k), switching.linearizationPoint.at<double>(X(k)));
++    smoother.update(graph, initial, maxNrLeaves);
++    graph.resize(0);
++  }
++  EXPECT(smoother.fixedValues().count(M(0)) > 0);
++
++  // No conditional depends on a fixed mode anymore.
++  for (const auto& conditional : smoother.hybridBayesNet()) {
++    for (const auto& [key, cardinality] : conditional->discreteKeys()) {
++      EXPECT(smoother.fixedValues().count(key) == 0);
++    }
++  }
++
++  // So the Bayes net can be solved on its own, without the fixed values, and
++  // gives the same continuous solution as the smoother.
++  const HybridValues delta = smoother.hybridBayesNet().optimize();
++  EXPECT(assert_equal(smoother.optimize().continuous(), delta.continuous()));
++}
++
++/****************************************************************************/
++// An update without pruning keeps the discrete chain, such as P(m0 | m1). When
++// a later pruning update fixes m1 without re-eliminating m0, that discrete
++// conditional must be restricted too, or the solution can contradict m1's
++// fixed value.
++TEST(HybridSmoother, FixedModeRemovedFromOlderDiscreteConditionals) {
++  using namespace estimation_fixture;
++
++  const size_t K = 4;
++  HybridNonlinearFactorGraph graph;
++  Values initial;
++  Switching switching = InitializeEstimationProblem(
++      K, 0.3, 0.3, {0.0, 1.0, 2.0, 3.0}, "1/1 1/1", &graph, &initial);
++
++  HybridSmoother smoother(0.6);
++  // Only the first and last updates prune.
++  const std::vector<std::optional<size_t>> maxNrLeaves{2, std::nullopt, 2};
++  for (size_t k = 1; k < K; k++) {
++    if (k > 1) graph.push_back(switching.modeChain.at(k - 1));  // Mode chain
++    graph.push_back(switching.binaryFactors.at(k - 1));         // Motion Model
++    graph.push_back(switching.unaryFactors.at(k));              // Measurement
++    initial.insert(X(k), switching.linearizationPoint.at<double>(X(k)));
++    smoother.update(graph, initial, maxNrLeaves.at(k - 1));
++    graph.resize(0);
++  }
++  EXPECT(smoother.fixedValues().count(M(1)) > 0);
++
++  // No conditional depends on a fixed mode anymore.
++  for (const auto& conditional : smoother.hybridBayesNet()) {
++    for (const auto& [key, cardinality] : conditional->discreteKeys()) {
++      EXPECT(smoother.fixedValues().count(key) == 0);
++    }
++  }
++
++  // So the solution agrees with every fixed mode.
++  const DiscreteValues solution = smoother.optimize().discrete();
++  for (const auto& [key, value] : smoother.fixedValues()) {
++    EXPECT_LONGS_EQUAL(value, solution.at(key));
++  }
++}
++
+ /* ************************************************************************* */
+ int main() {
+   TestResult tr;
 --- gtsam-no-tbb-4.3.0.orig/gtsam/hybrid/tests/testSerializationHybrid.cpp
 +++ gtsam-no-tbb-4.3.0/gtsam/hybrid/tests/testSerializationHybrid.cpp
 @@ -18,7 +18,7 @@
@@ -203831,6 +205701,144 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +        hessian_graph.add(gtsam.HessianFactor(self.keys[0], np.eye(2), np.zeros(2), 0.0))
 +        with self.assertRaises(ValueError):
 +            gtsam.Gradients(hessian_graph)
++
++
++if __name__ == "__main__":
++    unittest.main()
+--- /dev/null
++++ gtsam-no-tbb-4.3.0/python/gtsam/tests/test_HybridBayesTree.py
+@@ -0,0 +1,135 @@
++"""
++GTSAM Copyright 2010-2019, Georgia Tech Research Corporation,
++Atlanta, Georgia 30332-0415
++All Rights Reserved
++
++See LICENSE for the license information
++
++Unit tests for the HybridBayesTree wrapper: mpe() and prune().
++Author: Varun Agrawal
++"""
++# pylint: disable=invalid-name, no-name-in-module, no-member
++
++import unittest
++
++import numpy as np
++
++from gtsam import (DecisionTreeFactor, DiscreteValues, HybridBayesTree,
++                   HybridGaussianFactor, HybridGaussianFactorGraph,
++                   JacobianFactor, PruneTiePolicy, noiseModel)
++from gtsam.symbol_shorthand import M, X
++from gtsam.utils.test_case import GtsamTestCase
++
++
++class TestHybridBayesTree(GtsamTestCase):
++    """Unit tests for HybridBayesTree.mpe and HybridBayesTree.prune."""
++
++    @staticmethod
++    def bayes_tree(table: str) -> HybridBayesTree:
++        """
++        Eliminate a hybrid graph on x0 and binary modes m0, m1: a unit prior on
++        x0, a unit measurement of x0 whose mean is 2 when m0 = 0 and 0 when
++        m0 = 1, and a joint discrete factor on (m0, m1) given by `table`. The
++        tree has a discrete root clique on (m0, m1) and a hybrid clique x0 | m0.
++
++        Eliminating x0 weights each mode by exp(-mean**2 / 4), the minimum over
++        x0 of x0**2 / 2 + (x0 - mean)**2 / 2, since both modes share one noise
++        model. So P(m0, m1) is proportional to table(m0, m1) * weight(m0), with
++        weights exp(-1) for m0 = 0 and 1 for m0 = 1.
++        """
++        model = noiseModel.Isotropic.Sigma(1, 1.0)
++        prior = JacobianFactor(X(0), np.eye(1), np.zeros(1), model)
++        components = [
++            (JacobianFactor(X(0), np.eye(1), np.array([mean]), model), 0.0)
++            for mean in (2.0, 0.0)
++        ]
++
++        graph = HybridGaussianFactorGraph()
++        graph.push_back(prior)
++        graph.push_back(HybridGaussianFactor((M(0), 2), components))
++        graph.push_back(DecisionTreeFactor([(M(0), 2), (M(1), 2)], table))
++        return graph.eliminateMultifrontal()
++
++    @staticmethod
++    def root_probability(bayes_tree: HybridBayesTree, mode0: int,
++                         mode1: int) -> float:
++        """Probability the root clique assigns to (m0, m1) = (mode0, mode1)."""
++        assignment = DiscreteValues()
++        assignment[M(0)] = mode0
++        assignment[M(1)] = mode1
++        return bayes_tree[M(0)].conditional().asDiscrete().evaluate(assignment)
++
++    def test_mpe(self):
++        """
++        With table [1 2 3 4], P(m0, m1) is proportional to
++        [e^-1, 2e^-1, 3, 4], so mpe() returns (m0, m1) = (1, 1).
++        """
++        bayes_tree = self.bayes_tree("1 2 3 4")
++        mpe = bayes_tree.mpe()
++        self.assertIsInstance(mpe, DiscreteValues)
++        self.assertEqual(mpe[M(0)], 1)
++        self.assertEqual(mpe[M(1)], 1)
++
++    def test_prune(self):
++        """
++        Pruning [e^-1, 2e^-1, 3, 4] to 2 assignments with the default tie
++        policy keeps (1, 0) and (1, 1), renormalizes them to 3/7 and 4/7,
++        removes the m0 = 0 component of x0 | m0, and leaves the MPE unchanged.
++        """
++        bayes_tree = self.bayes_tree("1 2 3 4")
++        self.assertEqual(bayes_tree.size(), 2)
++        hybrid = bayes_tree[X(0)].conditional().asHybrid()
++        self.assertEqual(hybrid.nrComponents(), 2)
++        weight0 = np.exp(-1.0)
++        normalizer = 3.0 * weight0 + 7.0
++        self.assertAlmostEqual(self.root_probability(bayes_tree, 0, 0),
++                               weight0 / normalizer)
++        self.assertAlmostEqual(self.root_probability(bayes_tree, 1, 1),
++                               4.0 / normalizer)
++
++        bayes_tree.prune(2)
++
++        self.assertAlmostEqual(self.root_probability(bayes_tree, 0, 0), 0.0)
++        self.assertAlmostEqual(self.root_probability(bayes_tree, 0, 1), 0.0)
++        self.assertAlmostEqual(self.root_probability(bayes_tree, 1, 0),
++                               3.0 / 7.0)
++        self.assertAlmostEqual(self.root_probability(bayes_tree, 1, 1),
++                               4.0 / 7.0)
++        hybrid = bayes_tree[X(0)].conditional().asHybrid()
++        self.assertTrue(hybrid.pruned())
++        self.assertEqual(hybrid.nrComponents(), 1)
++
++        mpe = bayes_tree.mpe()
++        self.assertEqual(mpe[M(0)], 1)
++        self.assertEqual(mpe[M(1)], 1)
++
++    def test_prune_by_keyword(self):
++        """The wrapped parameter names maxNumberLeaves and tiePolicy work."""
++        bayes_tree = self.bayes_tree("1 2 3 4")
++        bayes_tree.prune(maxNumberLeaves=1, tiePolicy=PruneTiePolicy.Throw)
++        self.assertAlmostEqual(self.root_probability(bayes_tree, 1, 1), 1.0)
++
++    def test_prune_tie_policy(self):
++        """
++        With a uniform table, P(m0, m1) is proportional to [e^-1, e^-1, 1, 1],
++        so pruning to 1 has to choose between the equally likely (1, 0) and
++        (1, 1). Throw raises RuntimeError and leaves the tree unchanged;
++        Ignore keeps one of them with probability 1.
++        """
++        bayes_tree = self.bayes_tree("1 1 1 1")
++
++        with self.assertRaises(RuntimeError):
++            bayes_tree.prune(1, PruneTiePolicy.Throw)
++        self.gtsamAssertEquals(bayes_tree, self.bayes_tree("1 1 1 1"))
++
++        bayes_tree.prune(1, PruneTiePolicy.Ignore)
++        probabilities = [
++            self.root_probability(bayes_tree, mode0, mode1)
++            for mode0 in (0, 1) for mode1 in (0, 1)
++        ]
++        np.testing.assert_allclose(sorted(probabilities), [0, 0, 0, 1])
++        self.assertEqual(probabilities[0] + probabilities[1], 0.0)
 +
 +
 +if __name__ == "__main__":

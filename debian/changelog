@@ -1,10 +1,55 @@
-gtsam-no-tbb (4.3.0-0ubuntu16~138.gbp6c1a32) UNRELEASED; urgency=medium
+gtsam-no-tbb (4.3.0-0ubuntu16~139.gbp75c32a) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @75c32a3d932b6d170bdd19870805fbbc6db37043 **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @6c1a32e268c418bc5cd79cb34b453500783359f8 **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Mon, 14 Dec 2026 06:39:14 +0000
+  [ Varun Agrawal ]
+  * Update prune to limit number of hypotheses to N
+  * Update hybrid smoother conditonals based on fixed values
+  * Remove unused macro guard
+  * Formatting
+  * Fix clang-tidy errors
+  * Address performance issues in HybridConditional::restrict
+  * Handle older discrete conditionals in pruning
+  * Performance fixes to DecisionTreeFactor and TableFactor
+  * Update prune to first remove dead modes and then prune
+  * Add new policy option to warn if there are ties in the hypotheses when pruning
+  * Update wrapper
+  * Use kNoCap to be consistent across DecisionTreeFactor
+  * Call checkPruneTies within DiscreteConditional::prune instead of a separate step
+  * Add more pruning tests
+  * Wrap HybridBayesTree::prune
+  * Revert "Update prune to first remove dead modes and then prune"
+  * Update clang-tidy rules
+  * Revert "Update clang-tidy rules"
+  * Update clang-tidy rules
+  * Revert "Update clang-tidy rules"
+  * Fix hybrid conditional construction in `restrict`
+  * fix comment styles for non-external APIs
+  * Capture by reference to vastly reduce the copies in `linearize`
+  * Fix HybridGaussianConditional::allFrontalsGiven to correctly check frontals against given values
+  * Print factor type without shared_ptr in the name string
+  * Add namespace for test
+  * Kill unused (and expensive) line in restrict
+  * Skip labels in DecsisionTree::restrict that the tree doesn't have
+  * New MergeBranches method used when a branch is newly created and already merged
+  * Use TBB to parallelize hybrid elimination
+  * Add check for empty tree within restrict
+  * Add branch number check to MergeBranches similar to Update
+  * Add check for fixedValues being in frontals
+  * New parallelMap in DecisionTree for parallel operations
+  * Enforce one slot per leaf for std::vector<bool>
+  * Add null factor checks
+  * Update code quality rules to match existing code conventions
+  * Revert "Update code quality rules to match existing code conventions"
+  * Fix docstring and divider format
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Mon, 14 Dec 2026 12:28:46 +0000
 
 gtsam-no-tbb (4.3.0-0ubuntu16~137.gbp889e18) resolute; urgency=medium
 
