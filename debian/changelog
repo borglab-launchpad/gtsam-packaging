@@ -1,10 +1,33 @@
-gtsam-no-tbb (4.3.0-0ubuntu16~144.gbpcef732) UNRELEASED; urgency=medium
+gtsam-no-tbb (4.3.0-0ubuntu16~145.gbpc2f932) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @c2f932d51317fddd810d33a0a0385e936d137991 **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @cef7325d92e59be43ac0f0efabd08ea965c399a4 **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Mon, 14 Dec 2026 17:18:24 +0000
+  [ Frank Dellaert ]
+  * Batch double-difference pseudoranges by reference satellite and model shared noise
+  * Use correlated pseudorange batches in the RTK example and report periodic float errors
+  * Use ordinary comments in hybrid implementation and test
+  * Guard DD noise construction and preserve scalar weights on rejected targets
+  * Apply the benchmark Clang-Tidy exceptions to unstable timing
+  * Handle empty dual problems and stop solver tests on missing cliques
+  * Compute COLAMD from the graph when no variable index is supplied
+  * Check optional iSAM2 state and register new smart factor keys in the example
+  * Use integer time steps, safe dimensions and checked gradients in examples
+  * Add braces to example conditionals and loops flagged by Clang-Tidy
+  * Use native key and counter types and remove legacy casts in examples
+  * Fix Bugprone findings across GTSAM, tests and benchmarks
+  * Resolve Clang Analyzer ownership findings in traversal, CHOLMOD and dataset parsing
+  * Remove the redundant namespace around IMU test macros
+  * Use native result types and Eigen indices for the remaining google-runtime-int findings
+  * Warm Windows PR sccache on develop and keep Boost coverage nightly
+  * Reuse g2o pose parsing and add Cartesian LANDMARK2 measurements
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Mon, 14 Dec 2026 23:45:12 +0000
 
 gtsam-no-tbb (4.3.0-0ubuntu16~143.gbpddc489) resolute; urgency=medium
 
