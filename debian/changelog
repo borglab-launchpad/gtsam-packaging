@@ -1,10 +1,37 @@
-gtsam-no-tbb (4.3.0-0ubuntu16~135.gbp9e4d7d) UNRELEASED; urgency=medium
+gtsam-no-tbb (4.3.0-0ubuntu16~136.gbp7aac4a) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @7aac4aee11fea909ad107a1fd23dc1e42c73e87c **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @9e4d7df89d3896c4dcc51665c4a523ed4822c66d **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Mon, 14 Dec 2026 03:37:28 +0000
+  [ Frank Dellaert ]
+  * Share row-space QP coefficients and defer Hessian expansion
+  * Opt matrix QCQP factors into shared higher-rank views
+  * Require feasibility and stationarity for BM certification
+  * Reuse QCQP rank views and round BM solutions with a thin SVD
+  * Report initial QCQP setup, higher-rank setup and SVD rounding separately
+  * Fix Clang-Tidy warnings in BM matrix indexing and benchmark phase reporting
+  * Keep rekeyed QP costs independent of the original Gaussian cache
+  * Require derived QCQP factors to opt in to staircase rank reuse
+  * Store a single augmented Hessian for vector QPs and lifted SDPs
+  * Brace multiline BM and QCQP statements for the updated Clang-Tidy rules
+  * Allow namespace imports in C++ tests through inherited Clang-Tidy settings
+  * Use the shared WNOA fixture namespace consistently in the QCQP tests
+  * Brace learned planning control flow and make the seeded test cast explicit
+  * Allow single-line control-flow bodies on the next line in Clang-Tidy
+  * Relax equal-width narrowing warnings and allow static test fixtures
+  * Allow namespace imports and static initialization in timing benchmarks
+  * Allow namespace imports and static initialization in C++ examples
+  * Reserve Doxygen for API headers and accept decorative test dividers
+
+  [ Varun Agrawal ]
+  * Fix to not incorrectly flag test dividers
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Mon, 14 Dec 2026 06:37:04 +0000
 
 gtsam-no-tbb (4.3.0-0ubuntu16~134.gbp577b6d) resolute; urgency=medium
 
