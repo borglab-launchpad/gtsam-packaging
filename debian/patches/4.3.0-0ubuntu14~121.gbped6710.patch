@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Borglab Builder <borglab.launchpad@gmail.com>
-Date: Dec, 14 2026 03:35:04 +0000
+Date: Dec, 14 2026 06:37:14 +0000
 Subject: [PATCH] <short summary of the patch>
 
 TODO: Put a short summary on the line above and replace this paragraph
@@ -23,7 +23,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 
 --- /dev/null
 +++ gtsam-4.3.0/.clang-tidy
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,41 @@
 +---
 +# Checks below, grouped by rationale:
 +#
@@ -61,10 +61,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  google-runtime-float,
 +  google-runtime-int,
 +  google-runtime-operator
++CheckOptions:
++  google-readability-braces-around-statements.ShortStatementLines: 2
++  bugprone-narrowing-conversions.WarnOnEquivalentBitWidth: false
 +...
 --- gtsam-4.3.0.orig/.github/copilot-instructions.md
 +++ gtsam-4.3.0/.github/copilot-instructions.md
-@@ -4,6 +4,33 @@ GTSAM is a C++17 library for factor grap
+@@ -4,17 +4,48 @@ GTSAM is a C++17 library for factor grap
  MATLAB wrappers. Follow the existing code near your change and keep changes
  focused.
  
@@ -98,7 +101,27 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  When fixing additional build problems discovered during a task, establish the
  concrete failure and explain why each fix is necessary. Keep independently
  useful API or infrastructure redesigns in separate PRs.
-@@ -149,6 +176,56 @@ Matrix23 matrix{{1.0, 2.0, 3.0},
+ 
+ ## Public C++ APIs
+ 
+-* All functions in header files should have Doxygen-style API documentation
+-  using `/** */`, except small functions such as getters, which can use a
+-  single-line `///` comment. There is no need for `@brief`, `@param`, or similar
+-  tags when the prose is already clear.
+-* Use `///` for single-line documentation comments rather than `/** */`.
++* Document public functions at their declarations in API headers. Use `///`
++  for single-line Doxygen comments and `/** ... */` for multiline comments.
++  There is no need for `@brief`, `@param`, or similar tags when the prose
++  is already clear.
++* Use ordinary `//` or `/* ... */` comments for implementation details and
++  throughout tests, examples, and timing benchmarks, including helper headers.
++  Leave unrelated legacy Doxygen comments in place. Run
++  `python3 scripts/check_code_quality.py --diff --style` to check new comments.
++  See [C++ comments and test dividers](../DEVELOP.md#c-comments-and-test-dividers).
+ * Use meaningful variable names, for example `measurement` rather than `msm`;
+   avoid abbreviations.
+ * On Windows, externally accessible library APIs must be explicitly exported.
+@@ -149,6 +180,56 @@ Matrix23 matrix{{1.0, 2.0, 3.0},
    the superseded scaffolding and rewrite the PR description around the
    final implementation.
  
@@ -155,7 +178,25 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  ## Tests
  
  * Run validation relevant to the files changed.
-@@ -218,18 +295,52 @@ Matrix23 matrix{{1.0, 2.0, 3.0},
+@@ -200,12 +281,11 @@ Matrix23 matrix{{1.0, 2.0, 3.0},
+ * Avoid one large anonymous namespace collecting every helper at the top of a
+   test file. Prefer small, named fixture-style namespaces containing both the
+   helpers and tests that use them.
+-* Put at least one short `//` comment immediately above every `TEST()` explaining
+-  the behavior being verified.
+-* When using `/* ************************************************************************* */`
+-  dividers, put one immediately before each fixture namespace and one
+-  immediately after it closes. Do not put dividers between tests in the same
+-  fixture namespace:
++* Put a short `//` comment immediately above every `TEST()` and `TEST_F()`
++  explaining the behavior being verified. A divider alone does not qualify.
++* Decorative dividers such as `/*********/` and `/* ******* */` are allowed
++  everywhere. When grouping tests in a fixture namespace, prefer dividers
++  immediately before and after the namespace.
+ 
+   ```cpp
+   /* ************************************************************************* */
+@@ -218,18 +298,52 @@ Matrix23 matrix{{1.0, 2.0, 3.0},
    /* ************************************************************************* */
    ```
  
@@ -1624,7 +1665,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
 --- gtsam-4.3.0.orig/DEVELOP.md
 +++ gtsam-4.3.0/DEVELOP.md
-@@ -1,5 +1,50 @@
+@@ -1,11 +1,91 @@
  # Information for Developers
  
 +See [GTSAM architecture](ARCHITECTURE.md) for the module map, extension points,
@@ -1634,7 +1675,18 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +
 +Pull request CI uses [the repository's Clang-Tidy configuration](.clang-tidy)
 +to check changed lines in C++ source files listed in the Linux compilation
-+database. To opt in locally on Linux or macOS, configure a Makefiles or Ninja
++database. The narrowing check ignores conversions between types of equal
++width, such as `size_t` and `Eigen::Index` on 64-bit platforms. Check the
++value range when converting between signed and unsigned types.
++
++C++ tests, examples, and benchmarks under `timing/` can use `using namespace`
++and initialize data at namespace scope. Their directories inherit the
++repository checks and disable `google-build-using-namespace` and
++`bugprone-throwing-static-initialization`. Copy the
++[shared settings](examples/.clang-tidy) into new C++ test or example
++directories unless they already inherit these exceptions.
++
++To opt in locally on Linux or macOS, configure a Makefiles or Ninja
 +build with `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON` and put Clang-Tidy on your `PATH`.
 +The following setup uses the CI tool version and CMake feature options.
 +
@@ -1675,6 +1727,36 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  ## Coding Conventions
  
  * Classes and types use `UpperCamelCase`; methods and functions use `lowerCamelCase`.
+ * Apart from those naming conventions, we adopt Google C++ style.
+ * Use meaningful variable names, e.g. `measurement` not `msm`, avoid abbreviations.
+ 
++### C++ comments and test dividers
++
++Document an API where readers find its declaration in a header. Use `///`
++for one line and `/** ... */` for a multiline description. Use ordinary
++`//` or `/* ... */` comments for implementation details, tests, examples,
++and timing benchmarks, including their helper headers.
++
++Decorative dividers such as `/*********/` and `/* ******* */` are allowed
++everywhere. A divider separates sections. Each `TEST()` or `TEST_F()` still
++needs a short `//` explanation immediately above it.
++
++```cpp
++/****************************************************************************/
++// Pruning retains the two most likely assignments.
++TEST(DiscreteFactor, Prune) {
++  // ...
++}
++```
++
++Run `python3 scripts/check_code_quality.py --diff --style` to check a change
++against `origin/develop`. The checker looks at added or edited comment
++openers and at tests whose declaration or preceding line changed. Leave
++unrelated legacy comments in place, including existing `@file` blocks.
++
+ ### Eigen Fixed-Size and Dynamic Storage
+ 
+ Use fixed-size types such as `Matrix3`, `Matrix23`, and `Vector6` when
 --- gtsam-4.3.0.orig/INSTALL.md
 +++ gtsam-4.3.0/INSTALL.md
 @@ -25,7 +25,9 @@ $ cmake --build . --target install
@@ -2007,6 +2089,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
        set(Python_VERSION_MAJOR ${Python3_VERSION_MAJOR})
        set(Python_VERSION_MINOR ${Python3_VERSION_MINOR})
+--- /dev/null
++++ gtsam-4.3.0/cmake/example_cmake_find_gtsam/.clang-tidy
+@@ -0,0 +1,4 @@
++InheritParentConfig: true
++Checks: >-
++  -google-build-using-namespace,
++  -bugprone-throwing-static-initialization
 --- gtsam-4.3.0.orig/doc/CUDA_LINEAR_SOLVERS.md
 +++ gtsam-4.3.0/doc/CUDA_LINEAR_SOLVERS.md
 @@ -1,5 +1,7 @@
@@ -2253,6 +2342,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +:context: children
 +:depth: 1
 +:::
+--- /dev/null
++++ gtsam-4.3.0/examples/.clang-tidy
+@@ -0,0 +1,4 @@
++InheritParentConfig: true
++Checks: >-
++  -google-build-using-namespace,
++  -bugprone-throwing-static-initialization
 --- gtsam-4.3.0.orig/examples/CMakeLists.txt
 +++ gtsam-4.3.0/examples/CMakeLists.txt
 @@ -23,4 +23,18 @@ if(NOT GTSAM_USE_MOSEK)
@@ -4609,6 +4705,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
   * @brief Computes numerical derivative in argument 1 of unary function
   * @param h unary function yielding m-vector
 --- /dev/null
++++ gtsam-4.3.0/gtsam/base/tests/.clang-tidy
+@@ -0,0 +1,4 @@
++InheritParentConfig: true
++Checks: >-
++  -google-build-using-namespace,
++  -bugprone-throwing-static-initialization
+--- /dev/null
 +++ gtsam-4.3.0/gtsam/base/tests/LatticeScenarios.h
 @@ -0,0 +1,43 @@
 +/* ----------------------------------------------------------------------------
@@ -5199,6 +5302,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  }
  }  // namespace treeTraversal
  
+--- /dev/null
++++ gtsam-4.3.0/gtsam/basis/tests/.clang-tidy
+@@ -0,0 +1,4 @@
++InheritParentConfig: true
++Checks: >-
++  -google-build-using-namespace,
++  -bugprone-throwing-static-initialization
 --- gtsam-4.3.0.orig/gtsam/certifiable/LiftedSDPProblem.cpp
 +++ gtsam-4.3.0/gtsam/certifiable/LiftedSDPProblem.cpp
 @@ -23,7 +23,6 @@
@@ -6264,6 +6374,670 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    const KeyVector& orderedKeys() const;
  
    /// Return the QCQP dimension associated with each ordered key.
+--- gtsam-4.3.0.orig/gtsam/certifiable/RiemannianStaircaseOptimizer.cpp
++++ gtsam-4.3.0/gtsam/certifiable/RiemannianStaircaseOptimizer.cpp
+@@ -14,8 +14,8 @@
+  * @brief   Implementation of the Burer-Monteiro staircase.
+  */
+ 
++#include <gtsam/base/GenericValue.h>
+ #include <gtsam/certifiable/RiemannianStaircaseOptimizer.h>
+-
+ #include <gtsam/constrained/AugmentedLagrangianOptimizer.h>
+ #include <gtsam/constrained/QpCost.h>
+ #include <gtsam/constrained/QuadraticConstraint.h>
+@@ -41,9 +41,9 @@
+ 
+ #include <algorithm>
+ #include <chrono>
++#include <cmath>
+ #include <iostream>
+ #include <limits>
+-#include <set>
+ #include <stdexcept>
+ 
+ namespace gtsam {
+@@ -76,9 +76,11 @@ RiemannianStaircaseOptimizer::Riemannian
+                     "Underlying error: ") +
+         e.what());
+   }
+-  // Q is the same matrix at every staircase level, so assemble it here and
+-  // let each level reuse it.
+-  dataMatrix_ = buildDataMatrix(*pMinQcqp_, Layout::From(initialValues_));
++  layout_ = Layout::From(initialValues_);
++  if (!layout_.totalDim) {
++    throw std::invalid_argument("Staircase requires nonempty matrix values.");
++  }
++  dataMatrix_ = buildDataMatrix(*pMinQcqp_, layout_);
+   pMinQcqpBuildTime_ = ElapsedSeconds(buildStart);
+ }
+ 
+@@ -86,18 +88,16 @@ RiemannianStaircaseOptimizer::Riemannian
+ RiemannianStaircaseOptimizer::Layout
+ RiemannianStaircaseOptimizer::Layout::From(const Values& values) {
+   Layout layout;
+-  // Sorted-Key order so the layout is deterministic across runs.
+-  std::set<Key> sortedKeys;
+-  for (const auto& [key, _] : values.extract<Matrix>()) sortedKeys.insert(key);
+-
+-  size_t offset = 0;
+-  for (Key key : sortedKeys) {
+-    const Matrix X = values.at<Matrix>(key);
+-    const size_t rowDim = static_cast<size_t>(X.rows());
+-    layout.slices.emplace(key, LayoutSlice{offset, rowDim});
+-    offset += rowDim;
++  // Values iterates in sorted key order. Avoid copying every matrix into
++  // another ordered map just to inspect its row count.
++  layout.slices.reserve(values.size());
++  for (const auto& [key, value] : values) {
++    const auto* matrix = dynamic_cast<const GenericValue<Matrix>*>(&value);
++    if (!matrix) continue;
++    const size_t rows = matrix->value().rows();
++    layout.slices.emplace(key, LayoutSlice{layout.totalDim, rows});
++    layout.totalDim += rows;
+   }
+-  layout.totalDim = offset;
+   return layout;
+ }
+ 
+@@ -148,31 +148,27 @@ bool RiemannianStaircaseOptimizer::Layou
+ /* ************************************************************************* */
+ Matrix RiemannianStaircaseOptimizer::Layout::stack(const Values& values) const {
+   if (slices.empty()) return Matrix();
+-  // Probe column count from the first present value.
+-  size_t cols = 0;
+-  bool first = true;
+-  for (const auto& [key, X] : values.extract<Matrix>()) {
+-    if (first) {
+-      cols = static_cast<size_t>(X.cols());
+-      first = false;
+-    } else if (static_cast<size_t>(X.cols()) != cols) {
+-      throw std::invalid_argument(
+-          "Layout::stack: all matrix-valued variables must share the same "
+-          "column count.");
+-    }
+-  }
+-  Matrix Y = Matrix::Zero(static_cast<int>(totalDim), static_cast<int>(cols));
+-  for (const auto& [key, slice] : slices) {
+-    if (!values.exists(key)) {
+-      throw std::invalid_argument("Layout::stack: missing key in values.");
+-    }
+-    const Matrix X = values.at<Matrix>(key);
++  Matrix Y;
++  size_t count = 0;
++  for (const auto& [key, value] : values) {
++    const auto* matrix = dynamic_cast<const GenericValue<Matrix>*>(&value);
++    if (!matrix) continue;
++    const Matrix& X = matrix->value();
++    if (Y.rows() == 0) Y.resize(static_cast<DenseIndex>(totalDim), X.cols());
++    if (Y.cols() != X.cols()) {
++      throw std::invalid_argument("Layout::stack: inconsistent column count.");
++    }
++    const auto it = slices.find(key);
++    if (it == slices.end()) continue;
++    const auto& slice = it->second;
+     if (static_cast<size_t>(X.rows()) != slice.rowDim) {
+-      throw std::invalid_argument(
+-          "Layout::stack: row count mismatch for key.");
++      throw std::invalid_argument("Layout::stack: row count mismatch for key.");
+     }
+-    Y.block(static_cast<int>(slice.offset), 0,
+-            static_cast<int>(slice.rowDim), static_cast<int>(cols)) = X;
++    Y.middleRows(static_cast<DenseIndex>(slice.offset), X.rows()) = X;
++    ++count;
++  }
++  if (count != slices.size()) {
++    throw std::invalid_argument("Layout::stack: missing key in values.");
+   }
+   return Y;
+ }
+@@ -234,13 +230,16 @@ Values RiemannianStaircaseOptimizer::pad
+   const Eigen::Index targetCols = static_cast<Eigen::Index>(pMin);
+ 
+   Values padded = Y;
+-  for (const auto& [key, X] : Y.extract<Matrix>()) {
++  for (const auto& [key, value] : Y) {
++    const auto* matrix = dynamic_cast<const GenericValue<Matrix>*>(&value);
++    if (!matrix) continue;
++    const auto& X = matrix->value();
+     const Eigen::Index cols = X.cols();
+     if (cols == targetCols) continue;
+     if (cols > targetCols) {
+       throw std::invalid_argument(
+           "RiemannianStaircaseOptimizer::padInitialValues: initial value has "
+-          "more columns than pMin; either lower pMin or drop the extra "
++          "more columns than pMin; either raise pMin or drop the extra "
+           "columns.");
+     }
+     Matrix pad = Matrix::Zero(X.rows(), targetCols);
+@@ -255,21 +254,20 @@ RiemannianStaircaseOptimizer::InnerSolve
+ RiemannianStaircaseOptimizer::runLocalSolver(
+     const QcqpProblem& qcqp, const Values& Y0,
+     AugmentedLagrangianParams::shared_ptr almParams) {
+-  // Local copy so we can force storeOptProgress without mutating the caller's.
++  // The staircase only consumes the terminal state. Avoid retaining a deep
++  // copy of every primal and dual iterate.
+   auto localParams = almParams
+       ? std::make_shared<AugmentedLagrangianParams>(*almParams)
+       : std::make_shared<AugmentedLagrangianParams>();
+-  localParams->storeOptProgress = true;
+-
++  localParams->storeOptProgress = false;
+   AugmentedLagrangianOptimizer alm(qcqp, Y0, localParams);
+-  Values Y = alm.optimize();
+-  if (alm.progress().empty()) {
+-    throw std::runtime_error(
+-        "RiemannianStaircaseOptimizer::runLocalSolver: ALM produced no "
+-        "progress.");
+-  }
+-  const auto& last = alm.progress().back();
+-  return {Y, last.lambdaEq, last.augmentedLagrangianStationarity, last.muEq};
++  auto state = alm.optimizeWithState();
++  return {std::move(state.values),
++          std::move(state.lambdaEq),
++          state.augmentedLagrangianStationarity,
++          state.muEq,
++          state.cost,
++          state.generalizedConstraintViolation};
+ }
+ 
+ /* ************************************************************************* */
+@@ -278,32 +276,43 @@ Eigen::SparseMatrix<double> RiemannianSt
+   const size_t n = layout.totalDim;
+   std::vector<Eigen::Triplet<double>> triplets;
+ 
+-  // QpCost stores each Q_ij as a K-Kronecker expansion; the natural
+-  // rowDim_i x rowDim_j block is the top-left corner of each expanded block.
+   for (const auto& factor : qcqp.costs()) {
+-    auto qpCost = std::dynamic_pointer_cast<const QpCost>(factor);
+-    if (!qpCost) {
++    const auto* cost = dynamic_cast<const QpCost*>(factor.get());
++    if (!cost) {
+       throw std::runtime_error(
+           "buildDataMatrix: non-QpCost factor in qcqp.costs().");
+     }
+-    const HessianFactor& hessian = qpCost->hessianFactor();
+-    const KeyVector& keys = qpCost->keys();
+-    for (size_t i = 0; i < keys.size(); ++i) {
+-      const size_t off_i = layout.offsetOf(keys[i]);
+-      const size_t rd_i = layout.rowDimOf(keys[i]);
+-      for (size_t j = i; j < keys.size(); ++j) {
+-        const size_t off_j = layout.offsetOf(keys[j]);
+-        const size_t rd_j = layout.rowDimOf(keys[j]);
+-        const Matrix expandedBlock = hessian.info().block(i, j);
+-        const Matrix Q_ij = expandedBlock.topLeftCorner(
+-            static_cast<int>(rd_i), static_cast<int>(rd_j));
+-        for (size_t r = 0; r < rd_i; ++r) {
+-          for (size_t c = 0; c < rd_j; ++c) {
+-            const double v = Q_ij(static_cast<int>(r), static_cast<int>(c));
++    const auto* rows = cost->rowSpace();
++    if (!rows && !cost->empty() &&
++        !cost->hessianFactor().linearTerm().isZero(0)) {
++      throw std::runtime_error(
++          "buildDataMatrix: affine terms require a homogeneous lift.");
++    }
++    const auto& info = rows ? *rows : cost->hessianFactor().info();
++    const auto& keys = cost->keys();
++    const auto count = static_cast<DenseIndex>(keys.size());
++    for (DenseIndex i = 0; i < count; ++i) {
++      const auto& left = layout.sliceOf(keys[i]);
++      if (rows && static_cast<size_t>(info.getDim(i)) != left.rowDim) {
++        throw std::invalid_argument("buildDataMatrix: row dimension mismatch.");
++      }
++      for (DenseIndex j = i; j < count; ++j) {
++        const auto& right = layout.sliceOf(keys[j]);
++        const auto block = info.blockView(i, j);
++        if (static_cast<size_t>(block.rows()) < left.rowDim ||
++            static_cast<size_t>(block.cols()) < right.rowDim) {
++          throw std::invalid_argument("buildDataMatrix: block too small.");
++        }
++        // SymmetricBlockMatrix stores only its upper triangle.
++        const auto rowCount = static_cast<DenseIndex>(left.rowDim);
++        const auto colCount = static_cast<DenseIndex>(right.rowDim);
++        for (DenseIndex r = 0; r < rowCount; ++r) {
++          for (DenseIndex c = i == j ? r : 0; c < colCount; ++c) {
++            const double v = block(r, c);
+             if (v == 0.0) continue;
+-            triplets.emplace_back(off_i + r, off_j + c, v);
+-            if (i != j) {
+-              triplets.emplace_back(off_j + c, off_i + r, v);
++            triplets.emplace_back(left.offset + r, right.offset + c, v);
++            if (i != j || r != c) {
++              triplets.emplace_back(right.offset + c, left.offset + r, v);
+             }
+           }
+         }
+@@ -345,6 +354,10 @@ Eigen::SparseMatrix<double> RiemannianSt
+           "QuadraticEqualityConstraintFactor.");
+     }
+     const QuadraticConstraint& qc = qcFactor->quadraticConstraint();
++    if (qc.hasLinearTerm()) {
++      throw std::runtime_error(
++          "buildMultiplierMatrix: affine terms require a homogeneous lift.");
++    }
+     if (lambdaEq[m].size() != 1) {
+       throw std::runtime_error(
+           "buildMultiplierMatrix: QuadraticEqualityConstraintFactor expects a "
+@@ -361,9 +374,10 @@ Eigen::SparseMatrix<double> RiemannianSt
+           "buildMultiplierMatrix: constraint A size does not match key "
+           "rowDim.");
+     }
+-    for (size_t r = 0; r < rd; ++r) {
+-      for (size_t c = 0; c < rd; ++c) {
+-        const double v = lambdaM * A(static_cast<int>(r), static_cast<int>(c));
++    for (DenseIndex r = 0; r < A.rows(); ++r) {
++      for (DenseIndex c = 0; c < A.cols(); ++c) {
++        // Only sym(A) contributes to trace(Y' A Y).
++        const double v = lambdaM * (0.5 * A(r, c) + 0.5 * A(c, r));
+         if (v == 0.0) continue;
+         triplets.emplace_back(off + r, off + c, v);
+       }
+@@ -506,13 +520,18 @@ RiemannianStaircaseOptimizer::saddleEsca
+     const QcqpProblem& liftedQcqp, const Layout& layout, const Values& Ystar,
+     const Vector& vMin, const std::vector<Vector>& lambdaEq, double penalty,
+     double minEigenvalue, const RiemannianStaircaseParams& params) {
++  if (params.useSaddleLineSearch &&
++      (!(params.alpha > 0.0) || !std::isfinite(params.alpha))) {
++    throw std::invalid_argument("Line search needs a finite positive alpha.");
++  }
+   const auto lift = [&](double alpha) {
+     return liftWithDescent(Ystar, vMin, layout, alpha);
+   };
+ 
+   SaddleEscape result;
+   result.alpha = params.alpha;
+-  result.lifted = lift(params.alpha);
++  Values fixed = lift(params.alpha);
++  result.lifted.swap(fixed);
+   if (!params.useSaddleLineSearch) return result;
+ 
+   // The merit is ALM's own augmented Lagrangian.
+@@ -527,19 +546,13 @@ RiemannianStaircaseOptimizer::saddleEsca
+   try {
+     AugmentedLagrangianOptimizer alm(
+         liftedQcqp, atZeroStep,
+-        std::make_shared<AugmentedLagrangianParams>(*params.almParams));
++        params.almParams ? params.almParams
++                         : std::make_shared<AugmentedLagrangianParams>());
+     merit = alm.augmentedLagrangianFunction(state, 0.0);
+   } catch (const std::exception&) {
+     return result;  /// merit unavailable; fall back to the fixed step
+   }
+ 
+-  // Accept the first step that decreases the merit.
+-  const auto accepts = [&](const Values& lifted, double meritZero,
+-                           double* decrease) {
+-    *decrease = meritZero - merit.error(lifted);
+-    return *decrease > 0.0;
+-  };
+-
+   // Shonan's heuristic schedule: start large, then halve. A lambda_min of
+   // exactly zero would divide to infinity, which halving never brings back
+   // below alphaMin, so fall back to the fixed start there.
+@@ -551,44 +564,22 @@ RiemannianStaircaseOptimizer::saddleEsca
+   }
+ 
+   const double meritZero = merit.error(atZeroStep);
+-  double decrease = 0.0;
+-  double bestStep = 0.0, bestDecrease = 0.0;
+-  Values candidate;
+-  bool accepted = false;
+-  while (step >= alphaMin) {
+-    candidate = lift(step);
+-    if (accepts(candidate, meritZero, &decrease)) {
+-      accepted = true;
++  // Accept the first strict decrease, otherwise retain the fixed step.
++  while (std::isfinite(step) && step >= alphaMin) {
++    Values candidate = lift(step);
++    const double decrease = meritZero - merit.error(candidate);
++    if (decrease > 0.0) {
++      result.alpha = step;
++      result.lifted.swap(candidate);
++      result.meritDecrease = decrease;
++      result.descentFound = true;
+       break;
+     }
+-    if (decrease > bestDecrease) {
+-      bestDecrease = decrease;
+-      bestStep = step;
+-    }
+     step *= 0.5;
+   }
+-
+-  // Nothing was accepted; keep the best merit decrease seen, if any.
+-  if (!accepted) {
+-    if (!(bestDecrease > 0.0)) {
+-      if (params.verbose) {
+-        std::cout << "  [escape] no accepted step; keeping alpha="
+-                  << params.alpha << std::endl;
+-      }
+-      return result;
+-    }
+-    step = bestStep;
+-    decrease = bestDecrease;
+-    candidate = lift(step);
+-  }
+-
+-  result.alpha = step;
+-  result.lifted = candidate;
+-  result.meritDecrease = decrease;
+-  result.descentFound = true;
+   if (params.verbose) {
+-    std::cout << "  [escape] alpha=" << step << " (fixed would be "
+-              << params.alpha << ") merit decrease=" << decrease << std::endl;
++    std::cout << "  [escape] alpha=" << result.alpha
++              << " merit decrease=" << result.meritDecrease << std::endl;
+   }
+   return result;
+ }
+@@ -621,24 +612,32 @@ Values RiemannianStaircaseOptimizer::lif
+ }
+ 
+ /* ************************************************************************* */
+-RiemannianStaircaseOptimizer::RoundedSolution
+-RiemannianStaircaseOptimizer::truncateToRankD(const Values& Y,
+-                                              const Layout& layout, int d) {
++namespace {
++
++RiemannianStaircaseOptimizer::RoundedSolution truncateStacked(
++    const Matrix& Ystacked, int d) {
+   if (d < 1) {
+     throw std::invalid_argument(
+         "RiemannianStaircaseOptimizer::truncateToRankD: d must be >= 1.");
+   }
+-  const Matrix Ystacked = layout.stack(Y);
+-  if (d > Ystacked.cols()) {
++  if (d > std::min(Ystacked.rows(), Ystacked.cols())) {
+     throw std::invalid_argument(
+-        "RiemannianStaircaseOptimizer::truncateToRankD: d exceeds the column "
+-        "count of the stacked matrix.");
++        "RiemannianStaircaseOptimizer::truncateToRankD: d exceeds a "
++        "dimension of the stacked matrix.");
+   }
+-  Eigen::JacobiSVD<Matrix> svd(Ystacked,
+-                               Eigen::ComputeFullU | Eigen::ComputeFullV);
+-  Matrix Yd = svd.matrixU().leftCols(d) *
+-              svd.singularValues().head(d).asDiagonal();
+-  return {Yd};
++  // Full U would allocate totalDim squared entries for a tall, skinny Y.
++  Eigen::JacobiSVD<Matrix> svd(Ystacked, Eigen::ComputeThinU);
++  return {svd.matrixU().leftCols(d) *
++          svd.singularValues().head(d).asDiagonal()};
++}
++
++}  // namespace
++
++/* ************************************************************************* */
++RiemannianStaircaseOptimizer::RoundedSolution
++RiemannianStaircaseOptimizer::truncateToRankD(const Values& Y,
++                                              const Layout& layout, int d) {
++  return truncateStacked(layout.stack(Y), d);
+ }
+ 
+ /* ************************************************************************* */
+@@ -782,7 +781,7 @@ RiemannianStaircaseOptimizer::verifySpec
+       std::max(params.spectraTol / lambdaMaxMagnitude, kMinRelativeTol);
+ 
+   Vector start;
+-  if (warmStart.size() == n) {
++  if (warmStart.size() == n && warmStart.squaredNorm() > 0.0) {
+     Spectra::SimpleRandom<double> rng(0);
+     Vector perturbation = rng.random_vec(n);
+     perturbation.normalize();
+@@ -836,66 +835,36 @@ RiemannianStaircaseResult RiemannianStai
+   RiemannianStaircaseResult result;
+   Values Y = padInitialValues(initialValues_, params_.pMin);
+ 
+-  // Algorithm 1, lines 2-13. See header for the full chain; per iteration:
+-  // local solve -> build S -> verify -> return on pass, else lift to p+1.
+-  // Carried from one level's saddle escape to the next level's solve, so
+-  // the problem the merit needed is not rebuilt.
+-  std::shared_ptr<const QcqpProblem> carriedQcqp;
+-  double carriedQcqpBuildTime = 0.0;
++  const Layout& layout = layout_;
++  auto qcqp = pMinQcqp_;
++  Eigen::SparseMatrix<double> rankData;
++  const auto* data = &dataMatrix_;
++  double buildTime = pMinQcqpBuildTime_;
+ 
+   for (size_t p = params_.pMin; p <= params_.pMax; ++p) {
+     result.ranksVisited.push_back(p);
+-    if (params_.verbose) {
+-      std::cout << "Staircase at rank = " << p << std::endl;
+-    }
+-
+-    std::shared_ptr<const QcqpProblem> qcqp;
+-    if (p == params_.pMin) {
+-      qcqp = pMinQcqp_;
+-      result.qcqpBuildTimePerLevel.push_back(pMinQcqpBuildTime_);
+-    } else if (carriedQcqp) {
+-      // The escape below already built this level's problem for its merit.
+-      qcqp = carriedQcqp;
+-      result.qcqpBuildTimePerLevel.push_back(carriedQcqpBuildTime);
+-      carriedQcqp.reset();
+-    } else {
+-      const auto buildStart = Clock::now();
+-      qcqp = std::make_shared<QcqpProblem>(graph_, p);
+-      result.qcqpBuildTimePerLevel.push_back(ElapsedSeconds(buildStart));
+-    }
++    result.qcqpBuildTimePerLevel.push_back(buildTime);
++    if (params_.verbose) std::cout << "Staircase at rank = " << p << std::endl;
+ 
+     // Inner solve (Alg. 1 line 3). Swap point for non-ALM solvers — downstream
+     // needs (Y*, lambdaEq) aligned with qcqp.eConstraints().
+     const auto nlpStart = Clock::now();
+-    const InnerSolveResult inner = runLocalSolver(*qcqp, Y, params_.almParams);
++    InnerSolveResult inner = runLocalSolver(*qcqp, Y, params_.almParams);
+     result.nlpTimePerLevel.push_back(ElapsedSeconds(nlpStart));
+-    Y = inner.Y;
++    Y.swap(inner.Y);
+ 
+-    result.costPerLevel.push_back(qcqp->costs().error(Y));
++    result.costPerLevel.push_back(inner.cost);
+     result.stationarityPerLevel.push_back(inner.stationarity);
+ 
+-    // Certificate + verify (Alg. 1 lines 4-9). Pass => global SDP optimum.
+     const auto verifyStart = Clock::now();
+-    const Layout layout = Layout::From(Y);
+-    // Solvers without native multipliers need a closed-form extractor here;
+-    // not implemented yet, so insist on non-empty.
+-    if (inner.lambdaEq.empty()) {
+-      throw std::runtime_error(
+-          "RiemannianStaircaseOptimizer::optimize: local solver returned no "
+-          "multipliers and the closed-form extractor is not implemented.");
+-    }
+-    // An ALM run that stops before its first dual update returns lambda = 0.
+-    // Then S = Q + A*(0) = Q, which is positive semidefinite by construction
+-    // and would certify any point, so recover the multipliers from Y instead.
+-    std::vector<Vector> lambdaEq = inner.lambdaEq;
+-    double maxAbsLambda = 0.0;
+-    for (const auto& value : lambdaEq) {
+-      maxAbsLambda = std::max(maxAbsLambda, value.cwiseAbs().maxCoeff());
+-    }
+-    if (maxAbsLambda == 0.0) {
+-      const LeastSquaresMultipliers ls =
+-          leastSquaresMultipliers(*qcqp, layout, Y, dataMatrix_);
+-      lambdaEq = ls.lambdaEq;
++    auto& lambdaEq = inner.lambdaEq;
++    // A premature stop before a dual update can leave lambda at zero.
++    // In that case recover the best multipliers for the actual iterate.
++    if (!lambdaEq.empty() &&
++        std::all_of(lambdaEq.begin(), lambdaEq.end(),
++                    [](const Vector& value) { return value.isZero(0.0); })) {
++      auto ls = leastSquaresMultipliers(*qcqp, layout, Y, *data);
++      lambdaEq = std::move(ls.lambdaEq);
+       if (params_.verbose) {
+         std::cout << "  [multipliers] ALM returned lambda = 0; using "
+                      "least-squares multipliers (stationarity residual "
+@@ -904,11 +873,20 @@ RiemannianStaircaseResult RiemannianStai
+     }
+ 
+     const Eigen::SparseMatrix<double> S =
+-        buildCertificate(*qcqp, layout, lambdaEq, dataMatrix_);
+-    // S*Y = 0 at a critical point, so any column of Y is a null-space vector
+-    // and a good starting point for the Lanczos pass.
+-    auto [passed, lambdaMin, vMin] =
+-        verify(S, params_, layout.stack(Y).col(0));
++        buildCertificate(*qcqp, layout, lambdaEq, *data);
++    const Matrix stacked = layout.stack(Y);
++    // A PSD dual slack alone says nothing about primal feasibility. Check
++    // stationarity with the actual certificate multipliers, which can differ
++    // from those used for the final augmented-Lagrangian gradient.
++    auto [psd, lambdaMin, vMin] = verify(S, params_, stacked.col(0));
++    bool passed = false;
++    if (psd && std::isfinite(inner.cost) &&
++        inner.violation <= params_.almParams->absoluteViolationTolerance) {
++      const Matrix residual = S * stacked;
++      passed = residual.allFinite() &&
++               residual.cwiseAbs().maxCoeff() <=
++                   params_.almParams->absoluteStationarityTolerance;
++    }
+     result.verifyTimePerLevel.push_back(ElapsedSeconds(verifyStart));
+     result.minEigenvaluePerLevel.push_back(lambdaMin);
+ 
+@@ -916,41 +894,43 @@ RiemannianStaircaseResult RiemannianStai
+       // lambda_min only printed on failure (Cholesky gives just the bound).
+       std::cout << "Staircase verified=" << (passed ? 1 : 0)
+                 << " cost=" << result.costPerLevel.back();
+-      if (!passed) std::cout << " lambda_min=" << lambdaMin;
++      if (!psd) std::cout << " lambda_min=" << lambdaMin;
+       std::cout << std::endl;
+     }
+ 
+-    if (passed) {
+-      result.values = Y;
+-      result.layout = layout;
+-      result.finalRank = p;
+-      result.certified = true;
+-      result.minEigenvalue = lambdaMin;
+-      result.rounded =
+-          truncateToRankD(Y, layout, static_cast<int>(layout.maxRowDim()));
+-      result.totalTime = pMinQcqpBuildTime_ + ElapsedSeconds(totalStart);
+-      return result;
+-    }
+-
+-    // Alg. 1 lines 10-12: S not PSD, lift to rank p+1 along v_min. The
+-    // O(alpha^2) violation is absorbed by the next inner solve.
+-    if (p < params_.pMax) {
+-      const auto buildStart = Clock::now();
+-      carriedQcqp = std::make_shared<QcqpProblem>(graph_, p + 1);
+-      carriedQcqpBuildTime = ElapsedSeconds(buildStart);
+-      Y = saddleEscapeWithLineSearch(*carriedQcqp, layout, Y, vMin, lambdaEq,
+-                                     inner.penalty, lambdaMin, params_)
+-              .lifted;
+-    } else {
+-      result.minEigenvalue = lambdaMin;
++    result.minEigenvalue = lambdaMin;
++    result.finalRank = p;
++    if (psd) {
++      // With no negative curvature there is no saddle escape, even when
++      // the local solve missed the KKT tolerances.
++      result.certified = passed;
++      if (passed) {
++        const auto roundingStart = Clock::now();
++        result.rounded =
++            truncateStacked(stacked, static_cast<int>(layout.maxRowDim()));
++        result.roundingTime = ElapsedSeconds(roundingStart);
++      }
++      break;
+     }
++    if (p == params_.pMax) break;
++
++    // The line search and the next local solve use the same rank view.
++    const auto buildStart = Clock::now();
++    if (pMinQcqp_->isRankIndependent()) {
++      qcqp = pMinQcqp_->withColumnDimension(p + 1);
++    } else {
++      qcqp = std::make_shared<QcqpProblem>(graph_, p + 1);
++      rankData = buildDataMatrix(*qcqp, layout);
++      data = &rankData;
++    }
++    buildTime = ElapsedSeconds(buildStart);
++    auto escape = saddleEscapeWithLineSearch(*qcqp, layout, Y, vMin, lambdaEq,
++                                             inner.penalty, lambdaMin, params_);
++    Y.swap(escape.lifted);
+   }
+ 
+-  // pMax exhausted without certification: return best-effort.
+-  result.values = Y;
+-  result.layout = Layout::From(Y);
+-  result.finalRank = params_.pMax;
+-  result.certified = false;
++  result.values.swap(Y);
++  result.layout = layout;
+   result.totalTime = pMinQcqpBuildTime_ + ElapsedSeconds(totalStart);
+   return result;
+ }
+--- gtsam-4.3.0.orig/gtsam/certifiable/RiemannianStaircaseOptimizer.h
++++ gtsam-4.3.0/gtsam/certifiable/RiemannianStaircaseOptimizer.h
+@@ -125,7 +125,7 @@ struct GTSAM_EXPORT RiemannianStaircaseP
+  * 2nd-order descent for the rank-(p+1) BM problem (saddle escape).
+  *
+  * Algorithm 1 per outer level p in [pMin, pMax]:
+- *  (1) build the rank-p QCQP via `QcqpProblem(graph, p)`;
++ *  (1) instantiate the rank-p QCQP, sharing coefficients when supported;
+  *  (2) `runLocalSolver` (ALM today) yields (Y*, lambda*);
+  *  (3) build S via `buildCertificate` (= `buildDataMatrix` +
+  *      `buildMultiplierMatrix`);
+@@ -213,13 +213,16 @@ class GTSAM_EXPORT RiemannianStaircaseOp
+     std::vector<Vector> lambdaEq;
+     double stationarity = 0.0;
+     double penalty = 0.0;
++    double cost = 0.0;
++    double violation = 0.0;  ///< Maximum absolute whitened constraint residual.
+   };
+ 
+   /// Construct from a QCQP-representable factor graph and an initial
+   /// feasible value. Every factor in `graph` must override
+   /// `NonlinearFactor::qcqpFactors` (the base implementation throws).
+   /// The rank-pMin problem is built once here for fail-fast validation and
+-  /// reused by `optimize`; higher staircase levels are built on demand.
++  /// reused by `optimize`. Graphs of RankIndependentQcqpProvider factors
++  /// share coefficients and constraints at higher matrix ranks.
+   RiemannianStaircaseOptimizer(const NonlinearFactorGraph& graph,
+                                const Values& initialValues,
+                                const RiemannianStaircaseParams& params = {});
+@@ -235,9 +238,8 @@ class GTSAM_EXPORT RiemannianStaircaseOp
+       const QcqpProblem& qcqp, const Values& Y0,
+       AugmentedLagrangianParams::shared_ptr almParams);
+ 
+-  /// Build Q = sum_k H_k, the data Hessian assembled from each QpCost
+-  /// factor's `hessianFactor()`. Each H_k is laid out in K-Kronecker form;
+-  /// the natural rowDim_i x rowDim_j block is its top-left corner.
++  /// Assemble Q directly from row-space coefficients. For an explicitly
++  /// expanded Hessian, use the first copy of each repeated block.
+   ///
+   /// Q does not depend on the staircase rank: `layout` is indexed by row
+   /// dimension, and lifting only adds columns. `dataMatrix()` caches it.
+@@ -373,6 +375,7 @@ class GTSAM_EXPORT RiemannianStaircaseOp
+   NonlinearFactorGraph graph_;
+   Values initialValues_;
+   RiemannianStaircaseParams params_;
++  Layout layout_;
+   std::shared_ptr<const QcqpProblem> pMinQcqp_;
+   Eigen::SparseMatrix<double> dataMatrix_;
+   double pMinQcqpBuildTime_ = 0.0;
+@@ -385,6 +388,7 @@ struct GTSAM_EXPORT RiemannianStaircaseR
+   std::optional<RiemannianStaircaseOptimizer::RoundedSolution> rounded;
+ 
+   size_t finalRank = 0;
++  /// True only when the primal and stationarity tolerances and PSD test pass.
+   bool certified = false;
+   double minEigenvalue = 0.0;
+   /// Per-level diagnostics recorded during the staircase climb.
+@@ -392,9 +396,12 @@ struct GTSAM_EXPORT RiemannianStaircaseR
+   std::vector<double> costPerLevel;
+   std::vector<double> minEigenvaluePerLevel;
+   std::vector<double> stationarityPerLevel;
++  /// Initial lowering and Q assembly, followed by each higher rank's setup.
+   std::vector<double> qcqpBuildTimePerLevel;
+   std::vector<double> nlpTimePerLevel;
+   std::vector<double> verifyTimePerLevel;
++  /// Time spent on the final SVD projection, in seconds.
++  double roundingTime = 0.0;
+   /// Cumulative pipeline time, including the cached rank-pMin QCQP build.
+   double totalTime = 0.0;
+ 
 --- gtsam-4.3.0.orig/gtsam/certifiable/certifiable_mosek.i
 +++ gtsam-4.3.0/gtsam/certifiable/certifiable_mosek.i
 @@ -4,16 +4,7 @@
@@ -6500,6 +7274,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    }
   },
   "nbformat": 4,
+--- /dev/null
++++ gtsam-4.3.0/gtsam/certifiable/tests/.clang-tidy
+@@ -0,0 +1,4 @@
++InheritParentConfig: true
++Checks: >-
++  -google-build-using-namespace,
++  -bugprone-throwing-static-initialization
 --- gtsam-4.3.0.orig/gtsam/certifiable/tests/testLiftedSDPs.cpp
 +++ gtsam-4.3.0/gtsam/certifiable/tests/testLiftedSDPs.cpp
 @@ -59,7 +59,7 @@ NonlinearFactorGraph Rot2RingGraph(size_
@@ -6927,7 +7708,22 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
 --- gtsam-4.3.0.orig/gtsam/certifiable/tests/testRiemannianStaircase.cpp
 +++ gtsam-4.3.0/gtsam/certifiable/tests/testRiemannianStaircase.cpp
-@@ -58,7 +58,7 @@ NonlinearFactorGraph RingGraph(size_t nu
+@@ -25,12 +25,13 @@
+ #include <gtsam/geometry/Rot2.h>
+ #include <gtsam/geometry/Rot3.h>
+ #include <gtsam/inference/Symbol.h>
++#include <gtsam/sam/QuadraticRangeFactor.h>
+ #include <gtsam/slam/BetweenFactor.h>
+ #include <gtsam/slam/FastSync.h>
+ #include <gtsam/slam/FrobeniusFactor.h>
++#include <gtsam/slam/RelativeTranslationFactor.h>
+ 
+ #include <Eigen/Eigenvalues>
+-
+ #include <array>
+ #include <cmath>
+ #include <limits>
+@@ -58,7 +59,7 @@ NonlinearFactorGraph RingGraph(size_t nu
  Values RingQcqpValuesD2(size_t numPoses, double delta, double perturbation) {
    Values values;
    for (size_t i = 0; i < numPoses; ++i) {
@@ -6936,12 +7732,15 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
          Symbol('x', i),
          Rot2::fromAngle(i * delta + perturbation * static_cast<double>(i)),
          &values);
-@@ -89,11 +89,12 @@ class CountingFrobeniusBetweenFactor : p
+@@ -89,19 +90,22 @@ class CountingFrobeniusBetweenFactor : p
                                   const std::shared_ptr<size_t>& buildCount)
        : Base(key1, key2, measured, noise), buildCount_(buildCount) {}
  
 -  void qcqpFactors(NonlinearFactorGraph* costs,
 -                   NonlinearEqualityConstraints* constraints,
++  // Only the count changes. The coefficients still come from Base.
++  bool isRankIndependent() const override { return true; }
++
 +  void qcqpFactors(NonlinearFactorGraph& costs,
 +                   NonlinearEqualityConstraints& constraints,
 +                   QcqpVariableConstraints& variableConstraints,
@@ -6952,7 +7751,145 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    }
  
   private:
-@@ -182,7 +183,7 @@ TEST(RiemannianStaircase, FastSyncRot3Qc
+   std::shared_ptr<size_t> buildCount_;
+ };
+ 
+-// The constructor's pMin QCQP is reused, and each subsequently visited rank
+-// lowers every source factor exactly once.
++// Every matrix rank shares one lowering, including the saddle merit graph.
+ TEST(RiemannianStaircase, ReusesCachedPMinQcqp) {
+   constexpr size_t kNumPoses = 5;
+   constexpr double kDelta = 2.0 * kPi / static_cast<double>(kNumPoses);
+@@ -118,6 +122,7 @@ TEST(RiemannianStaircase, ReusesCachedPM
+   params.pMin = 2;
+   params.pMax = 3;
+   params.eta = -1.0;
++  params.useSaddleLineSearch = true;
+   params.almParams = RingFixture::DefaultAlmParams();
+   const Values initial = RingFixture::RingQcqpValuesD2(kNumPoses, kDelta, 0.01);
+ 
+@@ -126,7 +131,7 @@ TEST(RiemannianStaircase, ReusesCachedPM
+   const auto result = optimizer.optimize();
+ 
+   EXPECT_LONGS_EQUAL(2, result.ranksVisited.size());
+-  EXPECT_LONGS_EQUAL(kNumPoses * result.ranksVisited.size(), *buildCount);
++  EXPECT_LONGS_EQUAL(kNumPoses, *buildCount);
+   EXPECT_LONGS_EQUAL(result.ranksVisited.size(),
+                      result.qcqpBuildTimePerLevel.size());
+   EXPECT_LONGS_EQUAL(result.ranksVisited.size(), result.nlpTimePerLevel.size());
+@@ -146,6 +151,111 @@ TEST(RiemannianStaircase, ReusesCachedPM
+   EXPECT(result.totalTime >= accountedTime);
+ }
+ 
++class RankLimitedFactor : public FrobeniusBetweenFactor<Rot2> {
++ public:
++  using FrobeniusBetweenFactor<Rot2>::FrobeniusBetweenFactor;
++
++  void qcqpFactors(NonlinearFactorGraph& costs,
++                   NonlinearEqualityConstraints& constraints,
++                   QcqpVariableConstraints& variableConstraints,
++                   size_t columnDimension) const override {
++    if (columnDimension > 2) throw std::invalid_argument("Unsupported rank");
++    FrobeniusBetweenFactor<Rot2>::qcqpFactors(
++        costs, constraints, variableConstraints, columnDimension);
++  }
++};
++
++// An existing subclass must see the higher rank without explicitly opting out.
++TEST(RiemannianStaircase, PreservesRankSpecificErrors) {
++  NonlinearFactorGraph graph;
++  graph.emplace_shared<RankLimitedFactor>(Symbol('x', 0), Symbol('x', 1),
++                                          Rot2(), noiseModel::Unit::Create(1));
++  EXPECT(!QcqpProblem(graph, 2).isRankIndependent());
++  RiemannianStaircaseParams params;
++  params.pMax = 3;
++  params.eta = -1.0;
++  params.verificationMethod =
++      RiemannianStaircaseParams::VerificationMethod::DenseEigen;
++  const RiemannianStaircaseOptimizer optimizer(
++      graph, RingFixture::RingQcqpValuesD2(2, 0.0, 0.0), params);
++  CHECK_EXCEPTION(optimizer.optimize(), std::invalid_argument);
++}
++
++// Compare a rotation graph and a range-aided pose graph at two higher ranks.
++// Nonzero extra columns exercise the entire expanded Gaussian representation.
++TEST(RiemannianStaircase, SharedRankViewsMatchFreshLowering) {
++  using Staircase = RiemannianStaircaseOptimizer;
++  for (bool rangeAided : {false, true}) {
++    auto graph = RingFixture::RingGraph(3, 0.4);
++    auto initial = RingFixture::RingQcqpValuesD2(3, 0.4, 0.1);
++    if (rangeAided) {
++      graph.emplace_shared<RelativeTranslationFactor<2>>(
++          Symbol('x', 0), 7, 8, Vector2{2.0, 1.0}, 0.7);
++      graph.emplace_shared<QuadraticRangeFactor<2>>(7, 8, 9, 2.2, 0.8);
++      initial.insert(7, Matrix{{0.2, 0.3}});
++      initial.insert(8, Matrix{{1.5, 0.9}});
++      insertQcqpValue<Rot2, 2>(9, Rot2(), &initial);
++    }
++    const QcqpProblem base(graph, 2);
++    EXPECT(base.isRankIndependent());
++    CHECK_EXCEPTION(base.withColumnDimension(1), std::invalid_argument);
++    const auto layout = Staircase::Layout::From(initial);
++    const auto Q = Staircase::buildDataMatrix(base, layout);
++    for (int rank : {3, 5}) {
++      const auto view = base.withColumnDimension(rank);
++      const QcqpProblem fresh(graph, rank);
++      const Matrix Y =
++          Matrix::Random(static_cast<DenseIndex>(layout.totalDim), rank);
++      const Values values = layout.unstack(Y);
++      EXPECT_LONGS_EQUAL(fresh.costs().size(), view->costs().size());
++      for (size_t i = 0; i < fresh.costs().size(); ++i) {
++        const auto& original = dynamic_cast<const QpCost&>(*base.costs()[i]);
++        const auto& cost = dynamic_cast<const QpCost&>(*view->costs()[i]);
++        EXPECT(original.rowSpace() && original.rowSpace() == cost.rowSpace());
++        EXPECT(cost.linearize(values)->equals(
++            *fresh.costs()[i]->linearize(values)));
++      }
++      EXPECT_DOUBLES_EQUAL(0.5 * Y.cwiseProduct(Q * Y).sum(),
++                           view->costs().error(values), 1e-10);
++      EXPECT_LONGS_EQUAL(fresh.eConstraints().size(),
++                         view->eConstraints().size());
++      std::vector<Vector> lambda;
++      for (size_t i = 0; i < fresh.eConstraints().size(); ++i) {
++        EXPECT(view->eConstraints()[i] == base.eConstraints()[i]);
++        lambda.emplace_back(Vector1(0.1 * static_cast<double>(i + 1)));
++      }
++      EXPECT(assert_equal(fresh.eConstraints().violationVector(values),
++                          view->eConstraints().violationVector(values)));
++      EXPECT(assert_equal(
++          Matrix(Staircase::buildCertificate(fresh, layout, lambda)),
++          Matrix(Staircase::buildCertificate(*view, layout, lambda, Q))));
++    }
++  }
++}
++
++// Three half turns on orthogonal axes sum to -I. A proper 3D rotation
++// cannot reach the reflected optimum continuously without a lift.
++TEST(RiemannianStaircase, EscapesReflectionAtRankFour) {
++  NonlinearFactorGraph graph;
++  const auto noise = noiseModel::Isotropic::Sigma(3, 1.0);
++  for (const auto& rotation : {Rot3::Rx(kPi), Rot3::Ry(kPi), Rot3::Rz(kPi)}) {
++    graph.emplace_shared<FrobeniusBetweenFactor<Rot3>>(0, 1, rotation, noise);
++  }
++  Values initial;
++  insertQcqpValue<Rot3, 3>(0, Rot3(), &initial);
++  insertQcqpValue<Rot3, 3>(1, Rot3::Rx(kPi), &initial);
++  RiemannianStaircaseParams params;
++  params.pMin = 3;
++  params.pMax = 4;
++  params.almParams = RingFixture::DefaultAlmParams();
++  const auto result =
++      RiemannianStaircaseOptimizer(graph, initial, params).optimize();
++  EXPECT(result.certified);
++  EXPECT_LONGS_EQUAL(4, result.finalRank);
++  EXPECT_DOUBLES_EQUAL(8.0, result.costPerLevel.front(), 1e-5);
++  EXPECT_DOUBLES_EQUAL(6.0, result.costPerLevel.back(), 1e-4);
++}
++
+ }  // namespace CachedQcqpFixture
+ 
+ /* ************************************************************************* */
+@@ -182,7 +292,7 @@ TEST(RiemannianStaircase, FastSyncRot3Qc
    const Values rotations = fastSync<Rot3>(graph);
    Values initial;
    for (const auto& [key, rotation] : rotations.extract<Rot3>()) {
@@ -6961,7 +7898,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    }
  
    RiemannianStaircaseParams params;
-@@ -472,8 +473,8 @@ TEST(RiemannianStaircase, RejectsNonQcqp
+@@ -472,8 +582,8 @@ TEST(RiemannianStaircase, RejectsNonQcqp
        Symbol('x', 0), Symbol('x', 1), Pose2(),
        noiseModel::Isotropic::Sigma(3, 1.0));
    Values values;
@@ -6972,7 +7909,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
    CHECK_EXCEPTION(
        RiemannianStaircaseOptimizer(graph, values, RiemannianStaircaseParams{}),
-@@ -488,8 +489,8 @@ TEST(RiemannianStaircase, RejectsInverte
+@@ -488,8 +598,8 @@ TEST(RiemannianStaircase, RejectsInverte
    graph.emplace_shared<FrobeniusBetweenFactor<Rot2>>(
        Symbol('x', 0), Symbol('x', 1), Rot2::fromAngle(0.3), noise);
    Values values;
@@ -6983,7 +7920,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
    RiemannianStaircaseParams params;
    params.pMin = 3;
-@@ -858,7 +859,8 @@ QcqpProblem OneVariableProblem(const Mat
+@@ -858,7 +968,8 @@ QcqpProblem OneVariableProblem(const Mat
                        SymmetricBlockMatrix(std::vector<DenseIndex>{2},
                                             Matrix(Q)),
                        3));
@@ -6993,6 +7930,74 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      qcqp.addConstraint(QuadraticConstraint::Equal(key, A, b, sigma));
    }
    return qcqp;
+@@ -1119,6 +1230,67 @@ TEST(RiemannianStaircase, InnerSolveRepo
+   EXPECT(inner.penalty >= almParams->bclInitialPenalty);
+ }
+ 
++// At Y=0 both the objective gradient and recovered multipliers vanish.
++// Q is PSD, but no block satisfies its unit-norm constraints.
++TEST(RiemannianStaircase, RejectsInfeasibleStationaryPoint) {
++  Values zero;
++  for (size_t i = 0; i < kNumPoses; ++i) {
++    zero.insert(Symbol('x', i), Matrix(Matrix::Zero(2, 2)));
++  }
++  RiemannianStaircaseParams params;
++  params.pMax = 2;
++  params.almParams->maxIterations = 1;
++  const auto result =
++      RiemannianStaircaseOptimizer(RingGraph(kNumPoses, kDelta), zero, params)
++          .optimize();
++  EXPECT(!result.certified);
++  EXPECT(!result.hasRoundedSolution());
++}
++
++// A loose PSD threshold cannot compensate for a failed local solve.
++TEST(RiemannianStaircase, RejectsFeasibleNonstationaryPoint) {
++  RiemannianStaircaseParams params;
++  params.pMax = 2;
++  params.eta = 10.0;
++  params.almParams->lmParams.maxIterations = 0;
++  const auto result = RiemannianStaircaseOptimizer(
++                          RingGraph(kNumPoses, kDelta),
++                          RingQcqpValuesD2(kNumPoses, kDelta, 0.2), params)
++                          .optimize();
++  EXPECT(!result.certified);
++  EXPECT(!result.hasRoundedSolution());
++}
++
++// Certificates and least-squares recovery must see the same symmetric part.
++TEST(RiemannianStaircase, SymmetrizesConstraintInCertificate) {
++  Values values;
++  values.insert(0, Matrix(Matrix::Identity(2, 2)));
++  QcqpProblem problem;
++  problem.addConstraint(
++      QuadraticConstraint::Equal(0, Matrix{{0.0, 3.0}, {-1.0, 0.0}}, 0.0, 4.0));
++  const auto S = RiemannianStaircaseOptimizer::buildCertificate(
++      problem, RiemannianStaircaseOptimizer::Layout::From(values),
++      {Vector1(2.0)});
++  EXPECT(assert_equal(Matrix{{0.0, 1.0}, {1.0, 0.0}}, Matrix(S)));
++}
++
++// The Gram certificate has no term for an affine part of a quadratic.
++TEST(RiemannianStaircase, RejectsAffineCertificateTerms) {
++  Values values;
++  values.insert(0, Matrix{{1.0}});
++  const auto layout = RiemannianStaircaseOptimizer::Layout::From(values);
++  QcqpProblem problem;
++  problem.addConstraint(
++      QuadraticConstraint::Equal(0, Matrix{{1.0}}, Vector1(1.0), 0.0));
++  CHECK_EXCEPTION(RiemannianStaircaseOptimizer::buildMultiplierMatrix(
++                      problem, layout, {Vector1(1.0)}),
++                  std::runtime_error);
++  problem.addCost(QpCost(HessianFactor(0, Matrix{{1.0}}, Vector1(1.0), 0.0)));
++  CHECK_EXCEPTION(
++      RiemannianStaircaseOptimizer::buildDataMatrix(problem, layout),
++      std::runtime_error);
++}
++
+ // A null almParams means "use the defaults" to runLocalSolver, so it must mean
+ // the same to the staircase. It used to be dereferenced unchecked on the lift
+ // path, which crashed as soon as a level failed to certify.
 --- gtsam-4.3.0.orig/gtsam/constrained/ActiveSetSolver.cpp
 +++ gtsam-4.3.0/gtsam/constrained/ActiveSetSolver.cpp
 @@ -10,139 +10,68 @@
@@ -11209,7 +12214,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}  // namespace gtsam
 --- gtsam-4.3.0.orig/gtsam/constrained/QcqpProblem.cpp
 +++ gtsam-4.3.0/gtsam/constrained/QcqpProblem.cpp
-@@ -17,71 +17,35 @@
+@@ -17,75 +17,72 @@
  
  #include <gtsam/constrained/QcqpProblem.h>
  
@@ -11270,6 +12275,11 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    }
  
 -  QuadraticConstraintIndex quadraticConstraintIndex;
++  // D=1 uses a distinct vector representation. Redundant constraints
++  // have their own provider contract with no guarantee across ranks.
++  if (columnDimension > 1 && !useRedundantConstraints) {
++    minimumRank_ = columnDimension;
++  }
 +  QcqpVariableConstraints variableConstraints;
 +  QcqpVariableConstraints redundantConstraints;
    for (const auto& factor : graph) {
@@ -11283,6 +12293,11 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -                             &quadraticConstraintIndex);
 +    factor->qcqpFactors(costs_, eqConstraints_, variableConstraints,
 +                        columnDimension);
++    if (isRankIndependent()) {
++      const auto* provider =
++          dynamic_cast<const RankIndependentQcqpProvider*>(factor.get());
++      if (!provider || !provider->isRankIndependent()) minimumRank_ = 0;
++    }
 +    if (useRedundantConstraints) {
 +      const auto* provider =
 +          dynamic_cast<const RedundantQcqpProvider*>(factor.get());
@@ -11291,15 +12306,50 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +                                              redundantConstraints);
 +      }
 +    }
-   }
++  }
 +  eqConstraints_.add(variableConstraints.constraints());
 +  eqConstraints_.add(redundantConstraints.constraints());
++}
++
++/* ************************************************************************* */
++QcqpProblem::shared_ptr QcqpProblem::withColumnDimension(
++    size_t columnDim) const {
++  if (!isRankIndependent() || columnDim < minimumRank_) {
++    throw std::invalid_argument(
++        "QcqpProblem: cannot reuse this lowering at the requested rank.");
++  }
++  auto result = std::make_shared<QcqpProblem>();
++  result->minimumRank_ = minimumRank_;
++  result->costs_.reserve(costs_.size());
++  for (const auto& factor : costs_) {
++    const auto* cost = dynamic_cast<const QpCost*>(factor.get());
++    if (!cost) {
++      throw std::invalid_argument("QcqpProblem: expected a row-space QpCost.");
++    }
++    result->costs_.push_back(cost->withColumnDimension(columnDim));
+   }
++  result->eqConstraints_ = eqConstraints_;
++  result->ineqConstraints_ = ineqConstraints_;
++  return result;
  }
  
  /* ************************************************************************* */
+ void QcqpProblem::addConstraint(const LinearConstraint& constraint) {
++  minimumRank_ = 0;
+   if (constraint.isEquality()) {
+     eqConstraints_.push_back(constraint.createEqualityFactor());
+   } else {
+@@ -95,6 +92,7 @@ void QcqpProblem::addConstraint(const Li
+ 
+ /* ************************************************************************* */
+ void QcqpProblem::addConstraint(const QuadraticConstraint& constraint) {
++  minimumRank_ = 0;
+   if (constraint.isEquality()) {
+     eqConstraints_.push_back(constraint.createEqualityFactor());
+   } else {
 --- gtsam-4.3.0.orig/gtsam/constrained/QcqpProblem.h
 +++ gtsam-4.3.0/gtsam/constrained/QcqpProblem.h
-@@ -26,11 +26,61 @@
+@@ -26,11 +26,76 @@
  
  #include <stdexcept>
  #include <type_traits>
@@ -11358,10 +12408,25 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +      size_t columnDimension, QcqpVariableConstraints& constraints) const = 0;
 +};
 +
++/**
++ * Opt in to reusing a matrix QCQP lowering at every larger rank. For
++ * columnDimension > 1, all costs must be row-space QpCosts and all
++ * constraints must be affine in the Gram matrix, with identical
++ * coefficients, keys and order across ranks. Vector lifts are independent.
++ * Check the concrete factor type so subclasses that override qcqpFactors
++ * must explicitly opt in to reuse.
++ */
++class GTSAM_EXPORT RankIndependentQcqpProvider {
++ public:
++  virtual ~RankIndependentQcqpProvider() = default;
++  /// Whether the matrix lowering is valid unchanged at larger ranks.
++  virtual bool isRankIndependent() const = 0;
++};
++
  namespace internal {
  
  template <typename T, int D, typename = void>
-@@ -70,12 +120,12 @@ struct HasQcqpVectorDim<T, std::void_t<d
+@@ -70,12 +135,12 @@ struct HasQcqpVectorDim<T, std::void_t<d
   * variables without changing the row-space cost matrices.
   */
  template <typename T, int D = 1>
@@ -11377,7 +12442,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    }
  
    const Matrix qcqpValue = traits<T>::template QcqpValue<D>(value);
-@@ -84,7 +134,7 @@ void InsertQcqpValue(Key key, const T& v
+@@ -84,7 +149,7 @@ void InsertQcqpValue(Key key, const T& v
      if (existing.rows() != qcqpValue.rows() ||
          existing.cols() != qcqpValue.cols()) {
        throw std::invalid_argument(
@@ -11386,7 +12451,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      }
      return;
    }
-@@ -92,45 +142,9 @@ void InsertQcqpValue(Key key, const T& v
+@@ -92,45 +157,9 @@ void InsertQcqpValue(Key key, const T& v
  }
  
  /**
@@ -11433,7 +12498,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
   * exact N-by-D matrix slices, where N is the intrinsic matrix row dimension
   * of T. Selection is shape-only: types with identical lift dimensions (for
   * example, compact Rot2 and Vector2 at D=1) cannot be distinguished in a
-@@ -141,12 +155,12 @@ void InsertQcqpConstraints(Key key, Nonl
+@@ -141,12 +170,12 @@ void InsertQcqpConstraints(Key key, Nonl
   * absolute rotations are intentionally best-effort and gauge-dependent.
   */
  template <typename T, int D>
@@ -11449,7 +12514,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
                  "traits<T>::QcqpVectorDim.");
    constexpr int expectedRows = [] {
      if constexpr (D == 1) {
-@@ -183,7 +197,7 @@ void insertQcqpValue(Key key, const T& t
+@@ -183,7 +212,7 @@ void insertQcqpValue(Key key, const T& t
    static_assert(internal::HasQcqpVariableTraits<T, 1>::value,
                  "insertQcqpValue requires traits<T>::QcqpValue<1> and "
                  "traits<T>::QcqpConstraints<1>.");
@@ -11458,7 +12523,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  }
  
  /** Recover a typed value from an exact D=1 QCQP vector. */
-@@ -206,7 +220,7 @@ Values extractQcqpValues(const Values& q
+@@ -206,7 +235,7 @@ Values extractQcqpValues(const Values& q
    static_assert(internal::HasQcqpVectorDim<T>::value,
                  "extractQcqpValues requires traits<T>::QcqpVectorDim.");
    Values typedValues;
@@ -11467,7 +12532,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      typedValues.insert(key, typedValue);
    }
    return typedValues;
-@@ -235,9 +249,19 @@ class GTSAM_EXPORT QcqpProblem : public
+@@ -235,18 +264,46 @@ class GTSAM_EXPORT QcqpProblem : public
                const NonlinearInequalityConstraints& ineqConstraints)
        : Base(costs, eqConstraints, ineqConstraints) {}
  
@@ -11486,12 +12551,64 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -                       size_t columnDimension = 1);
 +                       size_t columnDimension = 1,
 +                       bool useRedundantConstraints = false);
++
++  /// True when all source factors support sharing a matrix lowering.
++  bool isRankIndependent() const { return minimumRank_ != 0; }
++
++  /**
++   * Make a new rank view of a matrix QCQP with rank-independent coefficients.
++   * Requires isRankIndependent() and at least the original column count.
++   * Shares the row-space cost matrices and constraint factors in their
++   * original order. Rank-specific Gaussian factors are expanded on demand.
++   */
++  shared_ptr withColumnDimension(size_t columnDim) const;
  
    /** Add a quadratic cost. */
-   void addCost(const QpCost& cost) { costs_.emplace_shared<QpCost>(cost); }
+-  void addCost(const QpCost& cost) { costs_.emplace_shared<QpCost>(cost); }
++  void addCost(const QpCost& cost) {
++    costs_.emplace_shared<QpCost>(cost);
++    minimumRank_ = 0;
++  }
+ 
+   /** Add a linear constraint. */
+   void addConstraint(const LinearConstraint& constraint);
+ 
+   /** Add a quadratic constraint. */
+   void addConstraint(const QuadraticConstraint& constraint);
++
++ private:
++  /// Only an unmodified, opted-in matrix lowering supports larger ranks.
++  size_t minimumRank_ = 0;
+ };
+ 
+ }  // namespace gtsam
 --- gtsam-4.3.0.orig/gtsam/constrained/QpCost.cpp
 +++ gtsam-4.3.0/gtsam/constrained/QpCost.cpp
-@@ -42,13 +42,13 @@ Vector VectorOrMatrixValue(const Values&
+@@ -18,6 +18,8 @@
+ #include <gtsam/base/GenericValue.h>
+ #include <gtsam/constrained/QpCost.h>
+ 
++#include <limits>
++#include <mutex>
+ #include <stdexcept>
+ #include <vector>
+ 
+@@ -25,11 +27,12 @@ namespace gtsam {
+ namespace {
+ 
+ /* ************************************************************************* */
+-Vector VectorOrMatrixValue(const Values& values, Key key) {
++Eigen::Map<const Vector> VectorOrMatrixValue(const Values& values, Key key) {
+   const Value& value = values.at(key);
+   if (const auto* vectorValue =
+           dynamic_cast<const GenericValue<Vector>*>(&value)) {
+-    return vectorValue->value();
++    const Vector& v = vectorValue->value();
++    return Eigen::Map<const Vector>(v.data(), v.size());
+   }
+   if (const auto* matrixValue =
+           dynamic_cast<const GenericValue<Matrix>*>(&value)) {
+@@ -42,13 +45,13 @@ Vector VectorOrMatrixValue(const Values&
  
  /* ************************************************************************* */
  VectorValues DirectVectorValues(const Values& values,
@@ -11507,25 +12624,206 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      }
      result.insert(*it, vector);
    }
-@@ -113,11 +113,17 @@ bool QpCost::equals(const NonlinearFacto
+@@ -56,18 +59,33 @@ VectorValues DirectVectorValues(const Va
+ }
+ 
+ /* ************************************************************************* */
+-Matrix ExpandedBlock(const Matrix& block, size_t columns) {
+-  const DenseIndex rows = block.rows();
+-  const DenseIndex cols = block.cols();
+-  Matrix expanded = Matrix::Zero(rows * columns, cols * columns);
+-  for (size_t column = 0; column < columns; ++column) {
+-    expanded.block(column * rows, column * cols, rows, cols) = block;
++// Stack in factor key order without building an intermediate VectorValues.
++Vector DirectVector(const Values& values, const HessianFactor& factor) {
++  Vector x(factor.linearTerm().rows());
++  DenseIndex offset = 0;
++  for (auto it = factor.begin(); it != factor.end(); ++it) {
++    const auto value = VectorOrMatrixValue(values, *it);
++    const DenseIndex dim = factor.getDim(it);
++    if (value.size() != dim) {
++      throw std::invalid_argument(
++          "QpCost: Gaussian block dimension does not match value dimension.");
++    }
++    x.segment(offset, dim) = value;
++    offset += dim;
+   }
+-  return expanded;
++  return x;
+ }
+ 
+ }  // namespace
+ 
++// Only costs with identical keys and rank can share a cached Hessian.
++struct QpCost::Expansion {
++  explicit Expansion(size_t columns) : columns(columns) {}
++  size_t columns;
++  std::once_flag once;
++  HessianFactor::shared_ptr hessian;
++};
++
+ /* ************************************************************************* */
+ QpCost::QpCost(const KeyVector& keys, const SymmetricBlockMatrix& Q,
+                size_t columnDim)
+@@ -80,47 +98,140 @@ QpCost::QpCost(const KeyVector& keys, co
+     throw std::invalid_argument("QpCost: columnDim must be positive.");
+   }
+ 
+-  std::vector<Matrix> Gs;
+-  Gs.reserve(keys.size() * (keys.size() + 1) / 2);
+-  for (size_t i = 0; i < keys.size(); ++i) {
+-    for (size_t j = i; j < keys.size(); ++j) {
+-      Gs.push_back(ExpandedBlock(Q.block(i, j), columnDim));
+-    }
++  // Vector QPs and lifted SDPs already use Q at its original dimension.
++  // Store just the augmented Hessian, with zero linear and constant terms.
++  if (columnDim == 1) {
++    std::vector<DenseIndex> dims(keys.size());
++    for (DenseIndex i = 0; i < Q.nBlocks(); ++i) dims[i] = Q.getDim(i);
++    SymmetricBlockMatrix info(dims, true);
++    info.setAllZero();
++    auto augmented = info.selfadjointView().nestedExpression();
++    augmented.topLeftCorner(Q.rows(), Q.rows()) = Q.selfadjointView();
++    hessianFactor_ = std::make_shared<HessianFactor>(keys, std::move(info));
++    return;
+   }
++  rowSpace_ = std::make_shared<SymmetricBlockMatrix>(Q);
++  expansion_ = std::make_shared<Expansion>(columnDim);
++}
+ 
+-  std::vector<Vector> gs;
+-  gs.reserve(keys.size());
+-  for (size_t i = 0; i < keys.size(); ++i) {
+-    const size_t dim = static_cast<size_t>(Q.getDim(i)) * columnDim;
+-    gs.push_back(Vector::Zero(dim));
++/* ************************************************************************* */
++QpCost::shared_ptr QpCost::withColumnDimension(size_t columnDim) const {
++  if (!rowSpace_ || columnDim == 0) {
++    throw std::invalid_argument(
++        "QpCost: changing rank requires a row-space cost and positive rank.");
+   }
++  if (columnDim == 1) return std::make_shared<QpCost>(keys(), *rowSpace_);
++  auto result = std::make_shared<QpCost>(*this);
++  result->expansion_ = std::make_shared<Expansion>(columnDim);
++  return result;
++}
+ 
+-  hessianFactor_ = std::make_shared<HessianFactor>(keys, Gs, gs, 0.0);
++/* ************************************************************************* */
++NonlinearFactor::shared_ptr QpCost::rekey(
++    const std::map<Key, Key>& mapping) const {
++  KeyVector newKeys = keys();
++  for (Key& key : newKeys) {
++    const auto it = mapping.find(key);
++    if (it != mapping.end()) key = it->second;
++  }
++  return rekey(newKeys);
++}
++
++/* ************************************************************************* */
++NonlinearFactor::shared_ptr QpCost::rekey(const KeyVector& newKeys) const {
++  if (newKeys.size() != size()) {
++    throw std::invalid_argument("QpCost: rekey requires the same key count.");
++  }
++  auto result = std::static_pointer_cast<QpCost>(Base::rekey(newKeys));
++  // The expanded Hessian includes its keys, even when it has yet to be built.
++  if (expansion_) {
++    result->expansion_ = std::make_shared<Expansion>(expansion_->columns);
++  }
++  if (hessianFactor_) {
++    result->hessianFactor_ = std::make_shared<HessianFactor>(*hessianFactor_);
++    result->hessianFactor_->keys() = newKeys;
++  }
++  if (jacobianFactor_) {
++    result->jacobianFactor_ =
++        std::make_shared<JacobianFactor>(*jacobianFactor_);
++    result->jacobianFactor_->keys() = newKeys;
++  }
++  return result;
++}
++
++/* ************************************************************************* */
++const HessianFactor& QpCost::hessianFactor() const {
++  if (!rowSpace_) return *hessianFactor_;
++  std::call_once(expansion_->once, [&] {
++    const auto& Q = *rowSpace_;
++    // Leave room for the augmented column of the expanded Hessian.
++    constexpr auto maxIndex = std::numeric_limits<DenseIndex>::max();
++    if (expansion_->columns > static_cast<size_t>(maxIndex) ||
++        (Q.rows() && expansion_->columns >
++                         static_cast<size_t>((maxIndex - 1) / Q.rows()))) {
++      throw std::invalid_argument(
++          "QpCost: expanded dimension exceeds DenseIndex.");
++    }
++    const auto columns = static_cast<DenseIndex>(expansion_->columns);
++    std::vector<DenseIndex> dims(size());
++    for (DenseIndex i = 0; i < Q.nBlocks(); ++i) {
++      dims[i] = Q.getDim(i) * columns;
++    }
++    SymmetricBlockMatrix info(dims, true);
++    info.setAllZero();
++    for (DenseIndex i = 0; i < Q.nBlocks(); ++i) {
++      for (DenseIndex j = i; j < Q.nBlocks(); ++j) {
++        const Matrix block = Q.block(i, j);
++        auto expanded = i == j ? info.diagonalBlock(i).nestedExpression()
++                               : info.aboveDiagonalRange(i, i + 1, j, j + 1);
++        for (DenseIndex k = 0; k < columns; ++k) {
++          expanded.block(k * block.rows(), k * block.cols(), block.rows(),
++                         block.cols()) = block;
++        }
++      }
++    }
++    expansion_->hessian =
++        std::make_shared<HessianFactor>(keys(), std::move(info));
++  });
++  return *expansion_->hessian;
+ }
+ 
+ /* ************************************************************************* */
+ void QpCost::print(const std::string& s, const KeyFormatter& formatter) const {
+   Base::print(s + "QpCost", formatter);
+-  hessianFactor_->print("  Hessian factor: ", formatter);
++  hessianFactor().print("  Hessian factor: ", formatter);
+ }
+ 
+ /* ************************************************************************* */
+ bool QpCost::equals(const NonlinearFactor& other, double tol) const {
+   const auto* expected = dynamic_cast<const QpCost*>(&other);
+   return expected != nullptr && Base::equals(other, tol) &&
+-         hessianFactor_->equals(*expected->hessianFactor_, tol);
++         hessianFactor().equals(expected->hessianFactor(), tol);
+ }
  
  /* ************************************************************************* */
  double QpCost::error(const Values& values) const {
 -  return hessianFactor_->error(DirectVectorValues(values, *hessianFactor_));
-+  return gaussianFactor().error(DirectVectorValues(values, gaussianFactor()));
++  if (jacobianFactor_) {
++    return jacobianFactor_->error(DirectVectorValues(values, *jacobianFactor_));
++  }
++  const auto& hessian = hessianFactor();
++  if (empty()) return 0.5 * hessian.constantTerm();
++  const Vector x = DirectVector(values, hessian);
++  return 0.5 *
++         (hessian.constantTerm() - 2.0 * x.dot(hessian.linearTerm().col(0)) +
++          x.dot(hessian.informationView() * x));
  }
  
  /* ************************************************************************* */
  GaussianFactor::shared_ptr QpCost::linearize(const Values& values) const {
+-  auto shifted = std::make_shared<HessianFactor>(*hessianFactor_);
+-  const VectorValues vectorValues = DirectVectorValues(values, *hessianFactor_);
+-  const Vector valueVector = vectorValues.vector(hessianFactor_->keys());
 +  if (jacobianFactor_) {
 +    auto shifted = std::make_shared<JacobianFactor>(*jacobianFactor_);
 +    shifted->getb() = -jacobianFactor_->unweighted_error(
 +        DirectVectorValues(values, *jacobianFactor_));
 +    return shifted;
 +  }
-   auto shifted = std::make_shared<HessianFactor>(*hessianFactor_);
-   const VectorValues vectorValues = DirectVectorValues(values, *hessianFactor_);
-   const Vector valueVector = vectorValues.vector(hessianFactor_->keys());
++  auto shifted = std::make_shared<HessianFactor>(hessianFactor());
++  const Vector valueVector = DirectVector(values, *shifted);
+   const auto informationView = shifted->informationView();
+   const Vector Gx = informationView * valueVector;
+   const Vector linearTerm = shifted->linearTerm().col(0);
 --- gtsam-4.3.0.orig/gtsam/constrained/QpCost.h
 +++ gtsam-4.3.0/gtsam/constrained/QpCost.h
 @@ -19,6 +19,7 @@
@@ -11567,20 +12865,30 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
     */
    explicit QpCost(const GaussianFactor::shared_ptr& factor)
        : QpCost(factor ? *factor
-@@ -72,6 +76,12 @@ class GTSAM_EXPORT QpCost : public Nonli
+@@ -72,8 +76,20 @@ class GTSAM_EXPORT QpCost : public Nonli
    QpCost(const KeyVector& keys, const SymmetricBlockMatrix& Q,
           size_t columnDim = 1);
  
+-  /// Return the stored Hessian factor.
+-  const HessianFactor& hessianFactor() const { return *hessianFactor_; }
 +  /// Return the original Gaussian representation of the affine quadratic.
 +  const GaussianFactor& gaussianFactor() const {
 +    if (jacobianFactor_) return *jacobianFactor_;
-+    return *hessianFactor_;
++    return hessianFactor();
 +  }
 +
-   /// Return the stored Hessian factor.
-   const HessianFactor& hessianFactor() const { return *hessianFactor_; }
++  /// Return the Hessian, expanding row-space coefficients on first request.
++  const HessianFactor& hessianFactor() const;
++
++  /// Shared coefficients for matrix costs, null for vector or Gaussian costs.
++  const SymmetricBlockMatrix* rowSpace() const { return rowSpace_.get(); }
++
++  /// Create a cost from a matrix cost, sharing coefficients for columnDim > 1.
++  shared_ptr withColumnDimension(size_t columnDim) const;
  
-@@ -82,13 +92,13 @@ class GTSAM_EXPORT QpCost : public Nonli
+   /** Print the factor for debugging. */
+   void print(const std::string& s = "", const KeyFormatter& formatter =
+@@ -82,22 +98,33 @@ class GTSAM_EXPORT QpCost : public Nonli
    /** Check equality up to a tolerance. */
    bool equals(const NonlinearFactor& other, double tol = 1e-9) const override;
  
@@ -11595,10 +12903,23 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  /** Return an exact Gaussian factor around the current vector-space values. */
    GaussianFactor::shared_ptr linearize(const Values& values) const override;
  
-   /** Return a deep copy of this factor. */
-@@ -98,6 +108,7 @@ class GTSAM_EXPORT QpCost : public Nonli
+-  /** Return a deep copy of this factor. */
++  /// Copy the cost, sharing immutable coefficients and same-key expansions.
+   NonlinearFactor::shared_ptr clone() const override {
+     return NonlinearFactor::shared_ptr(new This(*this));
+   }
  
++  /// Rename selected keys in both the cost and its Gaussian representations.
++  NonlinearFactor::shared_ptr rekey(
++      const std::map<Key, Key>& mapping) const override;
++
++  /// Replace all keys, preserving the order of the coefficient blocks.
++  NonlinearFactor::shared_ptr rekey(const KeyVector& newKeys) const override;
++
   private:
++  struct Expansion;
++  std::shared_ptr<const SymmetricBlockMatrix> rowSpace_;
++  std::shared_ptr<Expansion> expansion_;
    HessianFactor::shared_ptr hessianFactor_;
 +  JacobianFactor::shared_ptr jacobianFactor_;
  };
@@ -11775,34 +13096,59 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  }  // namespace gtsam
 --- gtsam-4.3.0.orig/gtsam/constrained/QuadraticConstraint.cpp
 +++ gtsam-4.3.0/gtsam/constrained/QuadraticConstraint.cpp
-@@ -54,15 +54,23 @@ Vector ConstraintError(const QuadraticCo
+@@ -30,7 +30,7 @@ double SenseSign(QuadraticConstraint::Se
+ }
+ 
+ /* ************************************************************************* */
+-Matrix VectorOrMatrixAsMatrix(const Values& values, Key key) {
++Eigen::Ref<const Matrix> VectorOrMatrixAsMatrix(const Values& values, Key key) {
+   const Value& value = values.at(key);
+   if (const auto* vectorValue =
+           dynamic_cast<const GenericValue<Vector>*>(&value)) {
+@@ -48,21 +48,35 @@ Matrix VectorOrMatrixAsMatrix(const Valu
+ /* ************************************************************************* */
+ Vector ConstraintError(const QuadraticConstraint& constraint,
+                        const Values& values, OptionalMatrixVecType H) {
+-  const Matrix X = VectorOrMatrixAsMatrix(values, constraint.key());
++  const auto X = VectorOrMatrixAsMatrix(values, constraint.key());
+   if (X.rows() != constraint.A().rows()) {
+     throw std::invalid_argument(
          "QuadraticConstraint: value dimension does not match A.");
    }
  
+-  const Matrix AX = constraint.A() * X;
 +  const bool linear = constraint.hasLinearTerm();
 +  if (linear && X.cols() != 1) {
 +    throw std::invalid_argument(
 +        "QuadraticConstraint: a linear term requires a one-column value.");
 +  }
 +
-   const Matrix AX = constraint.A() * X;
    const double sign = SenseSign(constraint.sense());
++  // The gradient uses sym(A). Reuse its product with X for the trace,
++  // without forming the p-by-p matrix X' A X at rank p.
++  double value;
    if (H) {
 -    const Matrix gradient =
 -        sign * (constraint.A() + constraint.A().transpose()) * X;
-+    Matrix gradient = sign * (constraint.A() + constraint.A().transpose()) * X;
-+    if (linear) gradient += 2.0 * sign * constraint.a();
-     const Eigen::Map<const Vector> vectorized(gradient.data(), gradient.size());
-     (*H)[0] = vectorized.transpose();
+-    const Eigen::Map<const Vector> vectorized(gradient.data(), gradient.size());
+-    (*H)[0] = vectorized.transpose();
++    Matrix& row = (*H)[0];
++    row.resize(1, X.size());
++    Eigen::Map<Matrix> gradient(row.data(), X.rows(), X.cols());
++    gradient.noalias() = (constraint.A() + constraint.A().transpose()) * X;
++    value = 0.5 * X.cwiseProduct(gradient).sum() - constraint.b();
++    if (linear) gradient.col(0) += 2.0 * constraint.a();
++    gradient *= sign;
++  } else {
++    value = X.cwiseProduct(constraint.A() * X).sum() - constraint.b();
    }
 -  return Vector1(sign * ((X.transpose() * AX).trace() - constraint.b()));
-+  double value = (X.transpose() * AX).trace() - constraint.b();
 +  if (linear) value += 2.0 * constraint.a().dot(X.col(0));
 +  return Vector1(sign * value);
  }
  
  }  // namespace
-@@ -70,10 +78,25 @@ Vector ConstraintError(const QuadraticCo
+@@ -70,10 +84,25 @@ Vector ConstraintError(const QuadraticCo
  /* ************************************************************************* */
  QuadraticConstraint::QuadraticConstraint(Key key, const Matrix& A, double b,
                                           Sense sense, double sigma)
@@ -55042,6 +56388,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}  // namespace internal
 +}  // namespace gtsam
 --- /dev/null
++++ gtsam-4.3.0/gtsam/constrained/tests/.clang-tidy
+@@ -0,0 +1,4 @@
++InheritParentConfig: true
++Checks: >-
++  -google-build-using-namespace,
++  -bugprone-throwing-static-initialization
+--- /dev/null
 +++ gtsam-4.3.0/gtsam/constrained/tests/testActiveSetFeasibleStep.cpp
 @@ -0,0 +1,243 @@
 +/* ----------------------------------------------------------------------------
@@ -57426,15 +58779,18 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    const Values result = CreateBounded1D().optimize();
 --- gtsam-4.3.0.orig/gtsam/constrained/tests/testQcqpProblem.cpp
 +++ gtsam-4.3.0/gtsam/constrained/tests/testQcqpProblem.cpp
-@@ -31,6 +31,7 @@
+@@ -31,8 +31,10 @@
  #include <gtsam/slam/BetweenFactor.h>
  #include <gtsam/slam/FrobeniusFactor.h>
  
 +#include <algorithm>
  #include <array>
  #include <cmath>
++#include <limits>
  #include <string>
-@@ -41,8 +42,8 @@ using namespace gtsam;
+ #include <vector>
+ 
+@@ -41,8 +43,8 @@ using namespace gtsam;
  // Mathematical reading guide:
  // 1. RowSpaceQpCostFixture and QuadraticConstraintFixture establish the
  //    trace-form primitives used by both tracks.
@@ -57445,7 +58801,69 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  // 3. QcqpRot2VariableFixture and QcqpTraitExtensionsFixture develop the
  //    D>=N Stiefel track, right-O(D) gauge, and supported factor boundary.
  // 4. QcqpConstraintInsertionFixture and QcqpExtractionFixture document the
-@@ -225,6 +226,61 @@ TEST(QuadraticConstraint, GreaterEqualVi
+@@ -85,9 +87,44 @@ TEST(QpCost, RowSpaceVectorError) {
+   values.insert(x1, vector1);
+   const Vector x = (Vector(8) << vector0, vector1).finished();
+ 
++  EXPECT(factor.rowSpace() == nullptr);
++  EXPECT(assert_equal(Q, factor.hessianFactor().information()));
+   EXPECT_DOUBLES_EQUAL(0.5 * x.dot(Q * x), factor.error(values), 1e-12);
+ }
+ 
++// Rekeying before or after expansion must leave the original Hessian intact.
++TEST(QpCost, RekeyPreservesOriginalKeys) {
++  const KeyVector keys{x0, x1}, renamed{x1, x0};
++  const SymmetricBlockMatrix Q(std::vector<DenseIndex>{1, 1},
++                               Matrix{{2.0, 0.5}, {0.5, 1.0}});
++  for (size_t columns : {1, 2}) {
++    const QpCost cost(keys, Q, columns);
++    const auto copy = std::dynamic_pointer_cast<QpCost>(cost.rekey(renamed));
++    EXPECT(copy->hessianFactor().keys() == renamed);
++    EXPECT(cost.hessianFactor().keys() == keys);
++
++    const Key other = Symbol('x', 2);
++    const auto mapped = std::dynamic_pointer_cast<QpCost>(
++        cost.rekey(std::map<Key, Key>{{x1, other}}));
++    const KeyVector expected{x0, other};
++    EXPECT(mapped->hessianFactor().keys() == expected);
++    EXPECT(cost.hessianFactor().keys() == keys);
++    EXPECT(assert_equal(cost.hessianFactor().information(),
++                        mapped->hessianFactor().information()));
++  }
++}
++
++// A square-root cost must rekey both stored Gaussian representations.
++TEST(QpCost, RekeyJacobian) {
++  const QpCost cost(JacobianFactor(x0, Matrix2::Identity(), Vector2{1.0, 2.0}));
++  const auto copy =
++      std::dynamic_pointer_cast<QpCost>(cost.rekey(KeyVector{x1}));
++  EXPECT(copy->gaussianFactor().front() == x1);
++  EXPECT(copy->hessianFactor().front() == x1);
++  EXPECT(cost.gaussianFactor().front() == x0);
++  EXPECT(cost.hessianFactor().front() == x0);
++}
++
+ // Verifies two-column matrix values use the row-space trace formula.
+ TEST(QpCost, RowSpaceMatrixErrorD2) {
+   Matrix Q = Matrix::Zero(5, 5);
+@@ -122,6 +159,16 @@ TEST(QpCost, RowSpaceMatrixErrorD3) {
+                        1e-12);
+ }
+ 
++// Expansion must reject dimensions that overflow before allocating a Hessian.
++TEST(QpCost, RejectsOversizedExpansion) {
++  const SymmetricBlockMatrix Q(std::vector<DenseIndex>{2},
++                               Matrix::Identity(2, 2));
++  const auto limit =
++      static_cast<size_t>(std::numeric_limits<DenseIndex>::max());
++  const QpCost cost(KeyVector{x0}, Q, limit / 2 + 1);
++  CHECK_EXCEPTION(cost.hessianFactor(), std::invalid_argument);
++}
++
+ // Verifies matrix-valued QCQP costs linearize to an exact Hessian factor.
+ TEST(QpCost, RowSpaceLinearizeExact) {
+   Matrix Q = Matrix::Zero(4, 4);
+@@ -225,6 +272,61 @@ TEST(QuadraticConstraint, GreaterEqualVi
        1e-12);
  }
  
@@ -57507,7 +58925,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  }  // namespace QuadraticConstraintFixture
  /* ************************************************************************* */
  namespace QcqpProblemFixture {
-@@ -344,8 +400,8 @@ Values SingleFactorManifoldValues() {
+@@ -344,8 +446,8 @@ Values SingleFactorManifoldValues() {
  
  Values SingleFactorQcqpValues() {
    Values values;
@@ -57518,7 +58936,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    return values;
  }
  
-@@ -376,8 +432,8 @@ TEST(QcqpProblem, MissingQcqpTraitsThrow
+@@ -376,8 +478,8 @@ TEST(QcqpProblem, MissingQcqpTraitsThrow
    EXPECT(ThrowsMissingQcqpTraits(graph));
  }
  
@@ -57529,7 +58947,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  TEST(QcqpProblem, SingleFrobeniusBetweenFactor) {
    NonlinearFactorGraph graph;
    graph.emplace_shared<FrobeniusBetweenFactor<Rot2>>(x0, x1,
-@@ -407,15 +463,15 @@ std::array<double, 4> D1FrobeniusBetween
+@@ -407,15 +509,15 @@ std::array<double, 4> D1FrobeniusBetween
    values.insert(x1, value2);
  
    Values qcqpValues;
@@ -57549,7 +58967,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
    return {graph.error(values), problem.costs().error(qcqpValues),
            problem.eConstraints().violationNorm(qcqpValues),
-@@ -472,8 +528,8 @@ TEST(QcqpProblem, FrobeniusBetweenFactor
+@@ -472,8 +574,8 @@ TEST(QcqpProblem, FrobeniusBetweenFactor
    EXPECT_DOUBLES_EQUAL(0.0, errors[3], 1e-12);
  }
  
@@ -57560,7 +58978,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  TEST(QcqpProblem, HardFrobeniusPriorRot2D1) {
    const Rot2 measured = Rot2::fromAngle(0.25);
    const auto hardNoise = noiseModel::Constrained::All(4);
-@@ -496,22 +552,22 @@ TEST(QcqpProblem, HardFrobeniusPriorRot2
+@@ -496,22 +598,22 @@ TEST(QcqpProblem, HardFrobeniusPriorRot2
    EXPECT(priorConstraint != nullptr);
    if (!priorConstraint) return;
  
@@ -57587,7 +59005,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
                         problem.eConstraints().violationNorm(negatedQcqpValues),
                         1e-12);
  }
-@@ -546,7 +602,7 @@ HardFrobeniusPriorD1Result<T> HardFroben
+@@ -546,7 +648,7 @@ HardFrobeniusPriorD1Result<T> HardFroben
    const Matrix expectedTarget = traits<T>::template QcqpValue<1>(measured);
  
    Values qcqpValues;
@@ -57596,7 +59014,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    if (!priorConstraint) {
      return {problem.costs().size(),
              false,
-@@ -571,7 +627,7 @@ TEST(QcqpProblem, HardFrobeniusPriorRot3
+@@ -571,7 +673,7 @@ TEST(QcqpProblem, HardFrobeniusPriorRot3
        HardFrobeniusPriorD1(Rot3::Expmap(Vector3{0.2, -0.3, 0.4}));
    LONGS_EQUAL(0, result.costCount);
    EXPECT(result.foundPrior);
@@ -57605,7 +59023,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    EXPECT(assert_equal(Vector(result.expectedTarget.col(0)), result.b, 1e-12));
    EXPECT_DOUBLES_EQUAL(0.0, result.violation, 1e-12);
  }
-@@ -581,7 +637,7 @@ TEST(QcqpProblem, HardFrobeniusPriorPose
+@@ -581,7 +683,7 @@ TEST(QcqpProblem, HardFrobeniusPriorPose
        HardFrobeniusPriorD1(Pose2(Rot2::fromAngle(0.2), Point2(1.0, -2.0)));
    LONGS_EQUAL(0, result.costCount);
    EXPECT(result.foundPrior);
@@ -57614,7 +59032,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    EXPECT(assert_equal(Vector(result.expectedTarget.col(0)), result.b, 1e-12));
    EXPECT_DOUBLES_EQUAL(0.0, result.violation, 1e-12);
  }
-@@ -591,7 +647,7 @@ TEST(QcqpProblem, HardFrobeniusPriorPose
+@@ -591,7 +693,7 @@ TEST(QcqpProblem, HardFrobeniusPriorPose
        Pose3(Rot3::Expmap(Vector3{0.2, -0.3, 0.4}), Point3(1.0, -2.0, 0.5)));
    LONGS_EQUAL(0, result.costCount);
    EXPECT(result.foundPrior);
@@ -57623,7 +59041,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    EXPECT(assert_equal(Vector(result.expectedTarget.col(0)), result.b, 1e-12));
    EXPECT_DOUBLES_EQUAL(0.0, result.violation, 1e-12);
  }
-@@ -635,7 +691,7 @@ Values RingValues(size_t numPoses, doubl
+@@ -635,7 +737,7 @@ Values RingValues(size_t numPoses, doubl
  Values RingQcqpValues(size_t numPoses, double delta, double perturbation) {
    Values values;
    for (size_t i = 0; i < numPoses; ++i) {
@@ -57632,7 +59050,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
          Symbol('x', i),
          Rot2::fromAngle(i * delta + perturbation * static_cast<double>(i)),
          &values);
-@@ -662,7 +718,7 @@ template <typename T>
+@@ -662,7 +764,7 @@ template <typename T>
  Values PoseRingQcqpValues(const std::vector<T>& poses) {
    Values values;
    for (size_t i = 0; i < poses.size(); ++i) {
@@ -57641,7 +59059,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    }
    return values;
  }
-@@ -689,7 +745,7 @@ PoseRingOptimizationResult<T> OptimizePo
+@@ -689,7 +791,7 @@ PoseRingOptimizationResult<T> OptimizePo
  
    const Values result =
        AugmentedLagrangianOptimizer(problem, initialValues, params).optimize();
@@ -57650,7 +59068,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    return {problem.eConstraints().violationNorm(result), initialCost,
            problem.costs().error(result), recovered};
  }
-@@ -809,8 +865,74 @@ TEST(QcqpProblem, HardPriorPinsRot2RingS
+@@ -809,8 +911,74 @@ TEST(QcqpProblem, HardPriorPinsRot2RingS
                         problem.costs().error(negated), 1e-12);
    EXPECT_DOUBLES_EQUAL(0.0, problem.eConstraints().violationNorm(canonical),
                         1e-12);
@@ -57727,7 +59145,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  }
  
  }  // namespace QcqpRingFixture
-@@ -823,8 +945,8 @@ const Key x1 = Symbol('x', 1);
+@@ -823,8 +991,8 @@ const Key x1 = Symbol('x', 1);
  template <int D>
  Values QcqpValues(const Rot2& R0, const Rot2& R1) {
    Values values;
@@ -57738,7 +59156,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    return values;
  }
  
-@@ -846,8 +968,9 @@ TEST(QcqpProblem, Rot2D2QcqpValueConstra
+@@ -846,8 +1014,9 @@ TEST(QcqpProblem, Rot2D2QcqpValueConstra
    LONGS_EQUAL(2, X.cols());
    EXPECT(assert_equal(Matrix(Matrix2::Identity()), X * X.transpose(), 1e-12));
  
@@ -57750,7 +59168,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    Values values;
    values.insert(x0, X);
  
-@@ -867,13 +990,15 @@ TEST(QcqpProblem, Rot2D3QcqpValueConstra
+@@ -867,13 +1036,15 @@ TEST(QcqpProblem, Rot2D3QcqpValueConstra
    const auto constraintsD3 = traits<Rot2>::QcqpConstraints<3>();
    LONGS_EQUAL(constraintsD2.size(), constraintsD3.size());
    for (size_t i = 0; i < constraintsD2.size(); ++i) {
@@ -57771,7 +59189,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    Values values;
    values.insert(x0, X);
  
-@@ -936,6 +1061,11 @@ namespace QcqpTraitExtensionsFixture {
+@@ -936,6 +1107,11 @@ namespace QcqpTraitExtensionsFixture {
  const Key x0 = Symbol('x', 0);
  const Key x1 = Symbol('x', 1);
  
@@ -57783,7 +59201,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  // Verifies Rot2 QcqpValue at D=4 zero-pads beyond the intrinsic dim.
  TEST(QcqpProblem, Rot2QcqpValueD4Padding) {
    const Rot2 R = Rot2::fromAngle(0.7);
-@@ -958,45 +1088,43 @@ TEST(QcqpProblem, Rot2QcqpConstraintsAre
+@@ -958,45 +1134,43 @@ TEST(QcqpProblem, Rot2QcqpConstraintsAre
    LONGS_EQUAL(cs2.size(), cs3.size());
    LONGS_EQUAL(cs2.size(), cs5.size());
    for (size_t i = 0; i < cs2.size(); ++i) {
@@ -57850,7 +59268,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    }
  
    const Matrix3 RRt = raw * raw.transpose();
-@@ -1004,144 +1132,140 @@ TEST(QcqpProblem, Rot3D1QcqpValueConstra
+@@ -1004,144 +1178,140 @@ TEST(QcqpProblem, Rot3D1QcqpValueConstra
        std::pair<int, int>{0, 0}, {0, 1}, {0, 2}, {1, 1}, {1, 2}, {2, 2}};
    for (size_t k = 0; k < upperTriangle.size(); ++k) {
      const auto [row, col] = upperTriangle[k];
@@ -58062,7 +59480,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    }
  
    const Matrix3 RRt = rawR * rawR.transpose();
-@@ -1149,41 +1273,133 @@ TEST(QcqpProblem, Pose3D1QcqpValueConstr
+@@ -1149,41 +1319,133 @@ TEST(QcqpProblem, Pose3D1QcqpValueConstr
        std::pair<int, int>{0, 0}, {0, 1}, {0, 2}, {1, 1}, {1, 2}, {2, 2}};
    for (size_t k = 0; k < upperTriangle.size(); ++k) {
      const auto [row, col] = upperTriangle[k];
@@ -58102,7 +59520,17 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -                       1e-12);
 +  negatedValues.insert(x0, Matrix(-X));
 +  EXPECT(insertedConstraints.violationNorm(negatedValues) > 1.0);
-+
+ 
+-  Eigen::Matrix<double, 13, 1> reflectedX{1.0, 1.0, 0.0,  0.0, 0.0,  1.0, 0.0,
+-                                          0.0, 0.0, -1.0, 2.0, -3.0, 4.0};
+-  EXPECT(std::abs((reflectedX.transpose() * constraints[1].first * reflectedX)(
+-                      0, 0) -
+-                  constraints[1].second) > 1e-12);
+-  for (size_t k = 4; k < constraints.size(); ++k) {
+-    EXPECT_DOUBLES_EQUAL(
+-        constraints[k].second,
+-        (reflectedX.transpose() * constraints[k].first * reflectedX)(0, 0),
+-        1e-12);
 +  Vector12 reflectedX{1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
 +                      0.0, 0.0, -1.0, 2.0, -3.0, 4.0};
 +  {
@@ -58149,17 +59577,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    const auto& [A2, a2, b2] = constraints[8 + row];
 +    EXPECT_DOUBLES_EQUAL(residual2(row), ConstraintForm(A2, a2, rawX), 1e-12);
 +  }
- 
--  Eigen::Matrix<double, 13, 1> reflectedX{1.0, 1.0, 0.0,  0.0, 0.0,  1.0, 0.0,
--                                          0.0, 0.0, -1.0, 2.0, -3.0, 4.0};
--  EXPECT(std::abs((reflectedX.transpose() * constraints[1].first * reflectedX)(
--                      0, 0) -
--                  constraints[1].second) > 1e-12);
--  for (size_t k = 4; k < constraints.size(); ++k) {
--    EXPECT_DOUBLES_EQUAL(
--        constraints[k].second,
--        (reflectedX.transpose() * constraints[k].first * reflectedX)(0, 0),
--        1e-12);
++
 +  // A reflection has orthonormal columns but violates the cross products.
 +  Matrix3 reflection = Matrix3::Identity();
 +  reflection(2, 2) = -1.0;
@@ -58219,7 +59637,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    }
  }
  
-@@ -1200,8 +1416,9 @@ TEST(QcqpProblem, Rot3D3QcqpValueConstra
+@@ -1200,8 +1462,9 @@ TEST(QcqpProblem, Rot3D3QcqpValueConstra
    const auto cs = traits<Rot3>::template QcqpConstraints<3>();
    LONGS_EQUAL(6, cs.size());
  
@@ -58231,7 +59649,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    Values values;
    values.insert(x0, X);
    EXPECT_DOUBLES_EQUAL(0.0, constraints.violationNorm(values), 1e-12);
-@@ -1241,8 +1458,8 @@ TEST(QcqpProblem, Rot3FrobeniusBetweenFa
+@@ -1241,8 +1504,8 @@ TEST(QcqpProblem, Rot3FrobeniusBetweenFa
  
    const QcqpProblem problem(graph, 3);
    Values qcqpValues;
@@ -58242,7 +59660,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    const double qcqpCost = problem.costs().error(qcqpValues);
  
    EXPECT(std::isfinite(qcqpCost));
-@@ -1267,8 +1484,8 @@ TEST(QcqpProblem, Rot2FrobeniusBetweenFa
+@@ -1267,8 +1530,8 @@ TEST(QcqpProblem, Rot2FrobeniusBetweenFa
  
    const QcqpProblem problem(graph, 4);
    Values qcqpValues;
@@ -58253,7 +59671,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    const double qcqpCost = problem.costs().error(qcqpValues);
  
    EXPECT(std::isfinite(qcqpCost));
-@@ -1308,19 +1525,44 @@ namespace QcqpConstraintInsertionFixture
+@@ -1308,19 +1571,44 @@ namespace QcqpConstraintInsertionFixture
  
  const Key x0 = Symbol('x', 0);
  
@@ -58310,7 +59728,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  }
  
  // Repeated graph factors retain every cost but register the six Rot3
-@@ -1351,8 +1593,8 @@ TEST(QcqpProblem, RepeatedFactorsRegiste
+@@ -1351,8 +1639,8 @@ TEST(QcqpProblem, RepeatedFactorsRegiste
    manifoldValues.insert(x0, Rot3::Identity());
    manifoldValues.insert(x1, Rot3::Identity());
    Values qcqpValues;
@@ -58321,7 +59739,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    EXPECT_DOUBLES_EQUAL(graph.error(manifoldValues),
                         problem.costs().error(qcqpValues), 1e-12);
    EXPECT_DOUBLES_EQUAL(0.0, problem.eConstraints().violationNorm(qcqpValues),
-@@ -1371,11 +1613,11 @@ class QuadraticConstraintEmitter : publi
+@@ -1371,11 +1659,11 @@ class QuadraticConstraintEmitter : publi
      return nullptr;
    }
  
@@ -58337,7 +59755,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      }
    }
  
-@@ -1399,10 +1641,10 @@ class NonquadraticConstraintEmitter : pu
+@@ -1399,10 +1687,10 @@ class NonquadraticConstraintEmitter : pu
      return nullptr;
    }
  
@@ -58352,7 +59770,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    }
  
    NonlinearFactor::shared_ptr clone() const override {
-@@ -1413,9 +1655,27 @@ class NonquadraticConstraintEmitter : pu
+@@ -1413,9 +1701,27 @@ class NonquadraticConstraintEmitter : pu
    NonlinearEqualityConstraint::shared_ptr constraint_;
  };
  
@@ -58383,7 +59801,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    const Matrix A0{{1.0, 0.0}, {0.0, 0.0}};
    const Matrix A1{{0.0, 0.0}, {0.0, 1.0}};
    const Matrix A2 = Matrix2::Identity();
-@@ -1430,8 +1690,8 @@ TEST(QcqpProblem, IndexedMergePreservesD
+@@ -1430,8 +1736,8 @@ TEST(QcqpProblem, IndexedMergePreservesD
        std::vector<QuadraticConstraint>{c0, c2});
  
    const QcqpProblem problem(graph, 2);
@@ -58394,7 +59812,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    for (size_t i = 0; i < expected.size(); ++i) {
      const auto quadratic =
          std::dynamic_pointer_cast<QuadraticEqualityConstraintFactor>(
-@@ -1447,9 +1707,9 @@ TEST(QcqpProblem, IndexedMergePreservesD
+@@ -1447,9 +1753,9 @@ TEST(QcqpProblem, IndexedMergePreservesD
                         1e-12);
  }
  
@@ -58407,7 +59825,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    const Matrix A{{1.0, 0.0}};
    const auto constraint =
        LinearConstraint::Equal(JacobianFactor(x0, A, Vector1(1.0)))
-@@ -1470,127 +1730,104 @@ namespace QcqpExtractionFixture {
+@@ -1470,127 +1776,104 @@ namespace QcqpExtractionFixture {
  
  // Verify the published D=1 QCQP vector dimensions for each supported group.
  TEST(QcqpProblem, QcqpVectorDimensions) {
@@ -58580,7 +59998,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  }
  
  // For canonical X=R', the leading-block projection returns R exactly.
-@@ -1598,10 +1835,10 @@ TEST(QcqpProblem, ExtractQcqpValuesRot2)
+@@ -1598,10 +1881,10 @@ TEST(QcqpProblem, ExtractQcqpValuesRot2)
    Values values;
    const Rot2 R0 = Rot2::fromAngle(0.25);
    const Rot2 R1 = Rot2::fromAngle(-1.10);
@@ -58594,7 +60012,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    LONGS_EQUAL(2, extracted.size());
  
    Values out;
-@@ -1615,10 +1852,10 @@ TEST(QcqpProblem, ExtractQcqpValuesRot3)
+@@ -1615,10 +1898,10 @@ TEST(QcqpProblem, ExtractQcqpValuesRot3)
    Values values;
    const Rot3 R0 = Rot3::Rz(0.25);
    const Rot3 R1 = Rot3::RzRyRx(0.1, -0.4, 0.7);
@@ -58608,7 +60026,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    LONGS_EQUAL(2, extracted.size());
  
    Values out;
-@@ -1633,12 +1870,12 @@ TEST(QcqpProblem, ExtractQcqpValuesSkips
+@@ -1633,12 +1916,12 @@ TEST(QcqpProblem, ExtractQcqpValuesSkips
    Values values;
    const Rot2 R2 = Rot2::fromAngle(0.3);
    const Rot3 R3 = Rot3::Rz(0.5);
@@ -58625,7 +60043,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    LONGS_EQUAL(1, rot3s.size());
    EXPECT(rot3s.front().first == Symbol('b', 0));
    EXPECT(assert_equal(R3, rot3s.front().second, 1e-12));
-@@ -1653,15 +1890,15 @@ TEST(QcqpProblem, UnanchoredExtractionIs
+@@ -1653,15 +1936,15 @@ TEST(QcqpProblem, UnanchoredExtractionIs
    const Matrix gauge = gaugeRotation.matrix();
  
    Values canonical;
@@ -63073,6 +64491,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +| Sparse | suffix | 1366.66 | 164.25 | 8.32× |
 +| Sparse | middle | 1254.16 | 158.22 | 7.93× |
 +| Sparse | equal | 1384.51 | 140.43 | 9.86× |
+--- /dev/null
++++ gtsam-4.3.0/gtsam/discrete/tests/.clang-tidy
+@@ -0,0 +1,4 @@
++InheritParentConfig: true
++Checks: >-
++  -google-build-using-namespace,
++  -bugprone-throwing-static-initialization
 --- gtsam-4.3.0.orig/gtsam/discrete/tests/testDecisionTree.cpp
 +++ gtsam-4.3.0/gtsam/discrete/tests/testDecisionTree.cpp
 @@ -155,6 +155,31 @@ TEST(DecisionTree, ConstructorOrder) {
@@ -65628,6 +67053,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
        "metadata": {
          "id": "gtsam_geometry_doc_stereocamera__stereocamera-manifold-code"
        },
+--- /dev/null
++++ gtsam-4.3.0/gtsam/geometry/tests/.clang-tidy
+@@ -0,0 +1,4 @@
++InheritParentConfig: true
++Checks: >-
++  -google-build-using-namespace,
++  -bugprone-throwing-static-initialization
 --- gtsam-4.3.0.orig/gtsam/geometry/tests/testCameraSet.cpp
 +++ gtsam-4.3.0/gtsam/geometry/tests/testCameraSet.cpp
 @@ -16,11 +16,15 @@
@@ -66232,6 +67664,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
          "# Check Grippy mode\n",
          "assignment1 = DiscreteValues()\n",
          "assignment1[D(0)] = 1  # Grippy mode\n",
+--- /dev/null
++++ gtsam-4.3.0/gtsam/hybrid/tests/.clang-tidy
+@@ -0,0 +1,4 @@
++InheritParentConfig: true
++Checks: >-
++  -google-build-using-namespace,
++  -bugprone-throwing-static-initialization
 --- gtsam-4.3.0.orig/gtsam/hybrid/tests/testDCSAM.cpp
 +++ gtsam-4.3.0/gtsam/hybrid/tests/testDCSAM.cpp
 @@ -411,6 +411,145 @@ TEST(DCSAM, SimpleSemanticSlam) {
@@ -67291,6 +68730,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 --   [DotWriter](doc/DotWriter.ipynb): Helper class to customize the generation of Graphviz `.dot` files for visualizing graphs and trees.
 \ No newline at end of file
 +-   [DotWriter](doc/DotWriter.ipynb): Helper class to customize the generation of Graphviz `.dot` files for visualizing graphs and trees.
+--- /dev/null
++++ gtsam-4.3.0/gtsam/inference/tests/.clang-tidy
+@@ -0,0 +1,4 @@
++InheritParentConfig: true
++Checks: >-
++  -google-build-using-namespace,
++  -bugprone-throwing-static-initialization
 --- gtsam-4.3.0.orig/gtsam/inference/tests/testOrdering.cpp
 +++ gtsam-4.3.0/gtsam/inference/tests/testOrdering.cpp
 @@ -17,6 +17,7 @@
@@ -70782,6 +72228,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
          return preVisitor.collectedResult;
        }
      }
+--- /dev/null
++++ gtsam-4.3.0/gtsam/linear/tests/.clang-tidy
+@@ -0,0 +1,4 @@
++InheritParentConfig: true
++Checks: >-
++  -google-build-using-namespace,
++  -bugprone-throwing-static-initialization
 --- gtsam-4.3.0.orig/gtsam/linear/tests/testBatchJacobianFactor.cpp
 +++ gtsam-4.3.0/gtsam/linear/tests/testBatchJacobianFactor.cpp
 @@ -295,7 +295,7 @@ TEST(BatchJacobianFactor, FlatHessianBlo
@@ -79815,6 +81268,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +};
 +
 +}  // namespace gtsam
+--- /dev/null
++++ gtsam-4.3.0/gtsam/navigation/tests/.clang-tidy
+@@ -0,0 +1,4 @@
++InheritParentConfig: true
++Checks: >-
++  -google-build-using-namespace,
++  -bugprone-throwing-static-initialization
 --- gtsam-4.3.0.orig/gtsam/navigation/tests/gnssTestHelpers.h
 +++ gtsam-4.3.0/gtsam/navigation/tests/gnssTestHelpers.h
 @@ -17,12 +17,25 @@
@@ -92494,6 +93954,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +};
 +
 +}  // namespace gtsam
+--- /dev/null
++++ gtsam-4.3.0/gtsam/nonlinear/tests/.clang-tidy
+@@ -0,0 +1,4 @@
++InheritParentConfig: true
++Checks: >-
++  -google-build-using-namespace,
++  -bugprone-throwing-static-initialization
 --- gtsam-4.3.0.orig/gtsam/nonlinear/tests/testBatchFixedLagSmoother.cpp
 +++ gtsam-4.3.0/gtsam/nonlinear/tests/testBatchFixedLagSmoother.cpp
 @@ -35,6 +35,7 @@
@@ -103378,6 +104845,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +
 +}  // namespace gtsam
 --- /dev/null
++++ gtsam-4.3.0/gtsam/planning/tests/.clang-tidy
+@@ -0,0 +1,4 @@
++InheritParentConfig: true
++Checks: >-
++  -google-build-using-namespace,
++  -bugprone-throwing-static-initialization
+--- /dev/null
 +++ gtsam-4.3.0/gtsam/planning/tests/CMakeLists.txt
 @@ -0,0 +1,3 @@
 +# Authors: Frank Dellaert and Akash Ratheesh
@@ -105526,9 +107000,33 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}  // namespace gtsam
 --- gtsam-4.3.0.orig/gtsam/sam/QuadraticRangeFactor.h
 +++ gtsam-4.3.0/gtsam/sam/QuadraticRangeFactor.h
-@@ -152,8 +152,9 @@ class QuadraticRangeFactor
+@@ -51,6 +51,7 @@
+ #include <stdexcept>
+ #include <string>
+ #include <type_traits>
++#include <typeinfo>
+ 
+ namespace gtsam {
+ 
+@@ -58,7 +59,8 @@ template <int d>
+ class QuadraticRangeFactor
+     : public NoiseModelFactorN<
+           Eigen::Matrix<double, d, 1>, Eigen::Matrix<double, d, 1>,
+-          typename std::conditional<d == 2, Rot2, Unit3>::type> {
++          typename std::conditional<d == 2, Rot2, Unit3>::type>,
++      public RankIndependentQcqpProvider {
+   static_assert(d == 2 || d == 3, "QuadraticRangeFactor supports d = 2 or 3.");
+ 
+   using Point = Eigen::Matrix<double, d, 1>;
+@@ -151,9 +153,15 @@ class QuadraticRangeFactor
+         gtsam::NonlinearFactor::shared_ptr(new QuadraticRangeFactor(*this)));
    }
  
++  /// Derived factors may have their own rank-dependent lowering.
++  bool isRankIndependent() const override {
++    return typeid(*this) == typeid(QuadraticRangeFactor);
++  }
++
    /// Add this range factor as a QCQP cost when traits exist.
 -  void qcqpFactors(NonlinearFactorGraph* costs,
 -                   NonlinearEqualityConstraints* constraints,
@@ -105538,7 +107036,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
                     size_t columnDimension = 1) const override {
      if (columnDimension == 0) {
        throw std::invalid_argument(
-@@ -161,7 +162,7 @@ class QuadraticRangeFactor
+@@ -161,7 +169,7 @@ class QuadraticRangeFactor
            "columnDimension.");
      }
      if (columnDimension == 1) {
@@ -105547,7 +107045,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
        return;
      }
      if (columnDimension < static_cast<size_t>(d)) {
-@@ -169,12 +170,9 @@ class QuadraticRangeFactor
+@@ -169,12 +177,9 @@ class QuadraticRangeFactor
            "QuadraticRangeFactor::qcqpFactors requires columnDimension "
            ">= d.");
      }
@@ -105562,7 +107060,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
      // The direction is a Rot2 in 2D, which takes 2 rows, and a Unit3 in 3D,
      // which takes 1. Only the first row is used; any others stay zero.
-@@ -187,43 +185,40 @@ class QuadraticRangeFactor
+@@ -187,43 +192,40 @@ class QuadraticRangeFactor
      const Matrix Q = B.transpose() * B;
      const SymmetricBlockMatrix blockQ(
          std::vector<DenseIndex>{1, 1, kDirectionRows}, Q);
@@ -105891,6 +107389,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 + "nbformat": 4,
 + "nbformat_minor": 5
 +}
+--- /dev/null
++++ gtsam-4.3.0/gtsam/sam/tests/.clang-tidy
+@@ -0,0 +1,4 @@
++InheritParentConfig: true
++Checks: >-
++  -google-build-using-namespace,
++  -bugprone-throwing-static-initialization
 --- /dev/null
 +++ gtsam-4.3.0/gtsam/sam/tests/testBinaryMeasurement.cpp
 @@ -0,0 +1,87 @@
@@ -106662,6 +108167,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  - [EssentialMatrixFactor](doc/EssentialMatrixFactor.ipynb)
  - [EssentialMatrixConstraint](doc/EssentialMatrixConstraint.ipynb)
  - [TransferEdges](doc/TransferEdges.ipynb)
+--- /dev/null
++++ gtsam-4.3.0/gtsam/sfm/tests/.clang-tidy
+@@ -0,0 +1,4 @@
++InheritParentConfig: true
++Checks: >-
++  -google-build-using-namespace,
++  -bugprone-throwing-static-initialization
 --- gtsam-4.3.0.orig/gtsam/sfm/tests/testBinaryMeasurement.cpp
 +++ /dev/null
 @@ -1,87 +0,0 @@
@@ -106952,7 +108464,15 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    return TestRegistry::runAllTests(tr);
 --- gtsam-4.3.0.orig/gtsam/slam/FrobeniusFactor.h
 +++ gtsam-4.3.0/gtsam/slam/FrobeniusFactor.h
-@@ -97,7 +97,8 @@ using FrobeniusErrorVector = Eigen::Matr
+@@ -33,6 +33,7 @@
+ #include <memory>
+ #include <stdexcept>
+ #include <type_traits>
++#include <typeinfo>
+ #include <vector>
+ 
+ namespace gtsam {
+@@ -97,7 +98,8 @@ using FrobeniusErrorVector = Eigen::Matr
   * fixed-size matrix Lie group element.
   */
  template <class T>
@@ -106962,7 +108482,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    GTSAM_CONCEPT_ASSERT(IsMatrixLieGroup<T>);
    inline constexpr static auto N = T::LieAlgebra::RowsAtCompileTime;
    inline constexpr static auto Dim = N * N;
-@@ -134,21 +135,33 @@ class FrobeniusPrior : public NoiseModel
+@@ -134,21 +136,33 @@ class FrobeniusPrior : public NoiseModel
     * Add this Frobenius prior to the QCQP graph.
     *
     * D=1 supports hard constrained Rot2, Rot3, Pose2, and Pose3 priors in their
@@ -107001,7 +108521,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      }
    }
  
-@@ -157,8 +170,9 @@ class FrobeniusPrior : public NoiseModel
+@@ -157,8 +171,9 @@ class FrobeniusPrior : public NoiseModel
    /// The stored measurement is vecM_ = vec(M), where M is the matrix passed to
    /// the FrobeniusPrior constructor. Pose lifts retain only the variable top
    /// rows of M; Rot3 retains the full matrix and compact Rot2 retains c,s.
@@ -107013,7 +108533,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      if constexpr (!internal::HasQcqpVariableTraits<T, 1>::value) {
        (void)costs;
        (void)constraints;
-@@ -176,25 +190,25 @@ class FrobeniusPrior : public NoiseModel
+@@ -176,25 +191,25 @@ class FrobeniusPrior : public NoiseModel
      } else {
        (void)costs;
        if (this->noiseModel_->isConstrained()) {
@@ -107047,7 +108567,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
              LinearConstraint::Equal(
                  JacobianFactor(this->key(),
                                 Matrix::Identity(LiftedDim, LiftedDim), target))
-@@ -212,8 +226,9 @@ class FrobeniusPrior : public NoiseModel
+@@ -212,8 +227,9 @@ class FrobeniusPrior : public NoiseModel
     * available. A future lowering can represent a prior as a gauge-invariant
     * between cost ||X-M'X_anchor||_F^2.
     */
@@ -107059,17 +108579,26 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
                              size_t columnDimension) const {
      (void)costs;
      (void)constraints;
-@@ -363,7 +378,8 @@ class FrobeniusBetweenFactorNL
+@@ -363,7 +379,9 @@ class FrobeniusBetweenFactorNL
   * Frobenius error is invariant to multiplying with an arbitrary element T.
   */
  template <class T>
 -class FrobeniusBetweenFactor : public FrobeniusBetweenFactorNL<T> {
 +class FrobeniusBetweenFactor : public FrobeniusBetweenFactorNL<T>,
-+                               public RedundantQcqpProvider {
++                               public RedundantQcqpProvider,
++                               public RankIndependentQcqpProvider {
    inline constexpr static auto N = T::LieAlgebra::RowsAtCompileTime;
    inline constexpr static auto Dim = N * N;
    using Base = FrobeniusBetweenFactorNL<T>;
-@@ -396,21 +412,34 @@ class FrobeniusBetweenFactor : public Fr
+@@ -393,24 +411,42 @@ class FrobeniusBetweenFactor : public Fr
+     return error;
+   }
+ 
++  /// Derived factors may have their own rank-dependent lowering.
++  bool isRankIndependent() const override {
++    return typeid(*this) == typeid(FrobeniusBetweenFactor);
++  }
++
    /**
     * Add this Frobenius between factor as a QCQP cost when traits exist.
     *
@@ -107109,7 +108638,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      }
    }
  
-@@ -434,8 +463,9 @@ class FrobeniusBetweenFactor : public Fr
+@@ -434,8 +470,9 @@ class FrobeniusBetweenFactor : public Fr
  
    /// D=1 retained-row vector form: build the full Frobenius residual for
    /// whitening, then embed its quadratic matrix in the lifted coordinates.
@@ -107121,7 +108650,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      if constexpr (!internal::HasQcqpVariableTraits<T, 1>::value) {
        (void)costs;
        (void)constraints;
-@@ -451,10 +481,6 @@ class FrobeniusBetweenFactor : public Fr
+@@ -451,10 +488,6 @@ class FrobeniusBetweenFactor : public Fr
            "FrobeniusBetweenFactor::qcqpFactors D=1 is implemented only for "
            "Rot2, Rot3, Pose2, and Pose3.");
      } else {
@@ -107132,7 +108661,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
        if (std::dynamic_pointer_cast<noiseModel::Robust>(this->noiseModel_) ||
            this->noiseModel_->isConstrained()) {
          throw std::runtime_error(
-@@ -463,19 +489,19 @@ class FrobeniusBetweenFactor : public Fr
+@@ -463,19 +496,19 @@ class FrobeniusBetweenFactor : public Fr
        }
  
        constexpr int LiftedDim = traits<T>::QcqpVectorDim;
@@ -107157,7 +108686,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
          static_assert(MN % N == 0);
          constexpr int M = MN / N;
          using MatrixM = Eigen::Matrix<double, M, M>;
-@@ -496,28 +522,25 @@ class FrobeniusBetweenFactor : public Fr
+@@ -496,28 +529,25 @@ class FrobeniusBetweenFactor : public Fr
          }
  
          const Matrix whitenedB = this->noiseModel_->Whiten(fullB);
@@ -107196,7 +108725,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
                              size_t columnDimension) const {
      if constexpr (!internal::HasQcqpVariableTraits<T, N>::value) {
        (void)costs;
-@@ -532,10 +555,6 @@ class FrobeniusBetweenFactor : public Fr
+@@ -532,10 +562,6 @@ class FrobeniusBetweenFactor : public Fr
              "FrobeniusBetweenFactor::qcqpFactors: columnDimension must be "
              ">= the variable's intrinsic row dimension (e.g. >= 3 for Rot3).");
        }
@@ -107207,7 +108736,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
        if (std::dynamic_pointer_cast<noiseModel::Robust>(this->noiseModel_) ||
            this->noiseModel_->isConstrained()) {
          throw std::runtime_error(
-@@ -550,8 +569,10 @@ class FrobeniusBetweenFactor : public Fr
+@@ -550,8 +576,10 @@ class FrobeniusBetweenFactor : public Fr
              "requires an isotropic noise model");
        }
  
@@ -107220,7 +108749,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
        const MatrixN measurement = this->T12_.matrix();
        const MatrixN I = MatrixN::Identity();
-@@ -564,7 +585,7 @@ class FrobeniusBetweenFactor : public Fr
+@@ -564,7 +592,7 @@ class FrobeniusBetweenFactor : public Fr
  
        const Matrix Q = weight * B.transpose() * B;
        const SymmetricBlockMatrix blockQ(std::vector<DenseIndex>{N, N}, Q);
@@ -107229,7 +108758,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
            KeyVector{this->key1(), this->key2()}, blockQ, columnDimension));
      }
    }
-@@ -578,7 +599,8 @@ class FrobeniusBetweenFactor : public Fr
+@@ -578,7 +606,8 @@ class FrobeniusBetweenFactor : public Fr
   * with inverse-state certifiable localization.
   */
  template <class T>
@@ -107239,7 +108768,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    inline constexpr static auto N = T::LieAlgebra::RowsAtCompileTime;
    inline constexpr static auto Dim = N * N;
    using Base = FrobeniusBetweenFactorNL<T>;
-@@ -640,17 +662,29 @@ class FrobeniusLeftBetweenFactor : publi
+@@ -640,17 +669,29 @@ class FrobeniusLeftBetweenFactor : publi
    }
  
    /**
@@ -107273,7 +108802,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    }
  
   private:
-@@ -682,9 +716,10 @@ class FrobeniusLeftBetweenFactor : publi
+@@ -682,9 +723,10 @@ class FrobeniusLeftBetweenFactor : publi
      return result;
    }
  
@@ -107287,7 +108816,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      if constexpr (!internal::HasQcqpVariableTraits<T, 1>::value) {
        (void)costs;
        (void)constraints;
-@@ -700,10 +735,6 @@ class FrobeniusLeftBetweenFactor : publi
+@@ -700,10 +742,6 @@ class FrobeniusLeftBetweenFactor : publi
            "FrobeniusLeftBetweenFactor::qcqpFactors D=1 is implemented only "
            "for Rot2, Rot3, Pose2, and Pose3.");
      } else {
@@ -107298,7 +108827,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
        if (std::dynamic_pointer_cast<noiseModel::Robust>(this->noiseModel_) ||
            this->noiseModel_->isConstrained()) {
          throw std::runtime_error(
-@@ -712,17 +743,20 @@ class FrobeniusLeftBetweenFactor : publi
+@@ -712,17 +750,20 @@ class FrobeniusLeftBetweenFactor : publi
        }
  
        constexpr int LiftedDim = traits<T>::QcqpVectorDim;
@@ -107323,7 +108852,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
          static_assert(MN % N == 0);
          constexpr int M = MN / N;
          using MatrixM = Eigen::Matrix<double, M, M>;
-@@ -737,28 +771,30 @@ class FrobeniusLeftBetweenFactor : publi
+@@ -737,28 +778,30 @@ class FrobeniusLeftBetweenFactor : publi
            offset.segment((N - 1) * M, M) = iTj.block(0, N - 1, M, 1);
          }
  
@@ -107462,19 +108991,34 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
 --- gtsam-4.3.0.orig/gtsam/slam/RelativeTranslationFactor.h
 +++ gtsam-4.3.0/gtsam/slam/RelativeTranslationFactor.h
-@@ -46,7 +46,8 @@ template <int d>
+@@ -39,6 +39,7 @@
+ #include <stdexcept>
+ #include <string>
+ #include <type_traits>
++#include <typeinfo>
+ 
+ namespace gtsam {
+ 
+@@ -46,7 +47,9 @@ template <int d>
  class RelativeTranslationFactor
      : public NoiseModelFactorN<
            typename std::conditional<d == 2, Rot2, Rot3>::type,
 -          Eigen::Matrix<double, d, 1>, Eigen::Matrix<double, d, 1>> {
 +          Eigen::Matrix<double, d, 1>, Eigen::Matrix<double, d, 1>>,
-+      public RedundantQcqpProvider {
++      public RedundantQcqpProvider,
++      public RankIndependentQcqpProvider {
    static_assert(d == 2 || d == 3,
                  "RelativeTranslationFactor supports d = 2 or 3.");
  
-@@ -122,8 +123,9 @@ class RelativeTranslationFactor
+@@ -121,9 +124,15 @@ class RelativeTranslationFactor
+             new RelativeTranslationFactor(*this)));
    }
  
++  /// Derived factors may have their own rank-dependent lowering.
++  bool isRankIndependent() const override {
++    return typeid(*this) == typeid(RelativeTranslationFactor);
++  }
++
    /// Add this translation factor as a QCQP cost when traits exist.
 -  void qcqpFactors(NonlinearFactorGraph* costs,
 -                   NonlinearEqualityConstraints* constraints,
@@ -107484,7 +109028,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
                     size_t columnDimension = 1) const override {
      if (columnDimension == 0) {
        throw std::invalid_argument(
-@@ -131,7 +133,7 @@ class RelativeTranslationFactor
+@@ -131,7 +140,7 @@ class RelativeTranslationFactor
            "columnDimension.");
      }
      if (columnDimension == 1) {
@@ -107493,7 +109037,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
        return;
      }
      if (columnDimension < static_cast<size_t>(d)) {
-@@ -139,10 +141,6 @@ class RelativeTranslationFactor
+@@ -139,10 +148,6 @@ class RelativeTranslationFactor
            "RelativeTranslationFactor::qcqpFactors requires columnDimension "
            ">= d.");
      }
@@ -107504,7 +109048,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
      const double sw = std::sqrt(weight_);
      Matrix B = Matrix::Zero(1, d + 2);
-@@ -152,25 +150,31 @@ class RelativeTranslationFactor
+@@ -152,25 +157,31 @@ class RelativeTranslationFactor
  
      const Matrix Q = B.transpose() * B;
      const SymmetricBlockMatrix blockQ(std::vector<DenseIndex>{d, 1, 1}, Q);
@@ -107545,7 +109089,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      Matrix rotateMeasurement;
      if constexpr (d == 2) {
        // [[mx,-my],[my,mx]] [c,s]' = R(c,s)*measured.
-@@ -187,19 +191,21 @@ class RelativeTranslationFactor
+@@ -187,19 +198,21 @@ class RelativeTranslationFactor
      }
  
      Matrix B = Matrix::Zero(d, kRotationDim + 2 * kPointDim);
@@ -108915,6 +110459,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}  // namespace lago
 +
 +}  // namespace gtsam
+--- /dev/null
++++ gtsam-4.3.0/gtsam/slam/tests/.clang-tidy
+@@ -0,0 +1,4 @@
++InheritParentConfig: true
++Checks: >-
++  -google-build-using-namespace,
++  -bugprone-throwing-static-initialization
 --- gtsam-4.3.0.orig/gtsam/slam/tests/testFrobeniusFactor.cpp
 +++ gtsam-4.3.0/gtsam/slam/tests/testFrobeniusFactor.cpp
 @@ -307,8 +307,8 @@ TEST(FrobeniusLeftBetweenFactorPose3, Qc
@@ -109121,6 +110672,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
        ]
      }
    ],
+--- /dev/null
++++ gtsam-4.3.0/gtsam/symbolic/tests/.clang-tidy
+@@ -0,0 +1,4 @@
++InheritParentConfig: true
++Checks: >-
++  -google-build-using-namespace,
++  -bugprone-throwing-static-initialization
 --- gtsam-4.3.0.orig/gtsam/symbolic/tests/testSymbolicClusterTree.cpp
 +++ gtsam-4.3.0/gtsam/symbolic/tests/testSymbolicClusterTree.cpp
 @@ -166,6 +166,30 @@ TEST(ClusterTree, MergeChildrenSiblingsW
@@ -109207,6 +110765,41 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  )
  
  if(GTSAM_SUPPORT_NESTED_DISSECTION) # Only build partition if metis is built
+--- /dev/null
++++ gtsam-4.3.0/gtsam_unstable/base/tests/.clang-tidy
+@@ -0,0 +1,4 @@
++InheritParentConfig: true
++Checks: >-
++  -google-build-using-namespace,
++  -bugprone-throwing-static-initialization
+--- /dev/null
++++ gtsam-4.3.0/gtsam_unstable/discrete/examples/.clang-tidy
+@@ -0,0 +1,4 @@
++InheritParentConfig: true
++Checks: >-
++  -google-build-using-namespace,
++  -bugprone-throwing-static-initialization
+--- /dev/null
++++ gtsam-4.3.0/gtsam_unstable/discrete/tests/.clang-tidy
+@@ -0,0 +1,4 @@
++InheritParentConfig: true
++Checks: >-
++  -google-build-using-namespace,
++  -bugprone-throwing-static-initialization
+--- /dev/null
++++ gtsam-4.3.0/gtsam_unstable/dynamics/tests/.clang-tidy
+@@ -0,0 +1,4 @@
++InheritParentConfig: true
++Checks: >-
++  -google-build-using-namespace,
++  -bugprone-throwing-static-initialization
+--- /dev/null
++++ gtsam-4.3.0/gtsam_unstable/examples/.clang-tidy
+@@ -0,0 +1,4 @@
++InheritParentConfig: true
++Checks: >-
++  -google-build-using-namespace,
++  -bugprone-throwing-static-initialization
 --- gtsam-4.3.0.orig/gtsam_unstable/examples/CMakeLists.txt
 +++ gtsam-4.3.0/gtsam_unstable/examples/CMakeLists.txt
 @@ -10,3 +10,9 @@ endif()
@@ -114590,6 +116183,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +
 +}  // namespace gtsam
 --- /dev/null
++++ gtsam-4.3.0/gtsam_unstable/geometry/tests/.clang-tidy
+@@ -0,0 +1,4 @@
++InheritParentConfig: true
++Checks: >-
++  -google-build-using-namespace,
++  -bugprone-throwing-static-initialization
+--- /dev/null
 +++ gtsam-4.3.0/gtsam_unstable/geometry/tests/testAugmentedPoint.cpp
 @@ -0,0 +1,230 @@
 +/* ----------------------------------------------------------------------------
@@ -115643,6 +117243,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
    try {
      Values values;
+--- /dev/null
++++ gtsam-4.3.0/gtsam_unstable/linear/tests/.clang-tidy
+@@ -0,0 +1,4 @@
++InheritParentConfig: true
++Checks: >-
++  -google-build-using-namespace,
++  -bugprone-throwing-static-initialization
 --- gtsam-4.3.0.orig/gtsam_unstable/linear/tests/testQPSolver.cpp
 +++ gtsam-4.3.0/gtsam_unstable/linear/tests/testQPSolver.cpp
 @@ -244,6 +244,7 @@ TEST(QPSolver, failedSubproblem) {
@@ -123120,6 +124727,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +
 +}  // namespace eqvio
 +}  // namespace gtsam
+--- /dev/null
++++ gtsam-4.3.0/gtsam_unstable/navigation/tests/.clang-tidy
+@@ -0,0 +1,4 @@
++InheritParentConfig: true
++Checks: >-
++  -google-build-using-namespace,
++  -bugprone-throwing-static-initialization
 --- /dev/null
 +++ gtsam-4.3.0/gtsam_unstable/navigation/tests/testDvlCalibrationFactor.cpp
 @@ -0,0 +1,48 @@
@@ -132908,8 +134522,15 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +
 +}  // namespace gtsam
 --- /dev/null
++++ gtsam-4.3.0/gtsam_unstable/nonlinear/tests/.clang-tidy
+@@ -0,0 +1,4 @@
++InheritParentConfig: true
++Checks: >-
++  -google-build-using-namespace,
++  -bugprone-throwing-static-initialization
+--- /dev/null
 +++ gtsam-4.3.0/gtsam_unstable/nonlinear/tests/testWnoaAugmentedPoint.cpp
-@@ -0,0 +1,914 @@
+@@ -0,0 +1,905 @@
 +/* ----------------------------------------------------------------------------
 + * GTSAM Copyright 2010-2026, Georgia Tech Research Corporation,
 + * Atlanta, Georgia 30332-0415
@@ -133472,16 +135093,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +/* ************************************************************************* */
 +namespace qcqp_fixture {
 +
-+using wnoa_fixture::Point;
-+using wnoa_fixture::fixtureLeft;
-+using wnoa_fixture::fixtureP0;
-+using wnoa_fixture::fixtureP1;
-+using wnoa_fixture::fixturePsd;
-+using wnoa_fixture::fixtureRight;
-+using wnoa_fixture::fixtureV0;
-+using wnoa_fixture::fixtureV1;
-+using wnoa_fixture::kDt;
-+using wnoa_fixture::knotValues;
++using namespace wnoa_fixture;
 +
 +// Exact D=1 QCQP vectors of all AugmentedPoint and Vector3 entries.
 +Values lift(const Values& typed) {
@@ -133824,6 +135436,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  return TestRegistry::runAllTests(tr);
 +}
 +/* ************************************************************************* */
+--- /dev/null
++++ gtsam-4.3.0/gtsam_unstable/partition/tests/.clang-tidy
+@@ -0,0 +1,4 @@
++InheritParentConfig: true
++Checks: >-
++  -google-build-using-namespace,
++  -bugprone-throwing-static-initialization
 --- gtsam-4.3.0.orig/gtsam_unstable/partition/tests/testFindSeparator.cpp
 +++ gtsam-4.3.0/gtsam_unstable/partition/tests/testFindSeparator.cpp
 @@ -15,6 +15,29 @@ using namespace std;
@@ -133927,7 +135546,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +add_subdirectory(tests)
 --- /dev/null
 +++ gtsam-4.3.0/gtsam_unstable/planning/GenerativePredictiveControl.cpp
-@@ -0,0 +1,334 @@
+@@ -0,0 +1,353 @@
 +// Copyright (c) Georgia Tech Research Corporation. See LICENSE for details.
 +
 +/**
@@ -133950,22 +135569,25 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +// Bound products before conversion to signed Eigen dimensions.
 +Eigen::Index checkedProduct(size_t a, size_t b) {
 +  if (!a || !b ||
-+      a > static_cast<size_t>(std::numeric_limits<Eigen::Index>::max()) / b)
++      a > static_cast<size_t>(std::numeric_limits<Eigen::Index>::max()) / b) {
 +    throw std::invalid_argument(
 +        "GPC dimensions must have a positive representable product.");
++  }
 +  return static_cast<Eigen::Index>(a * b);
 +}
 +
 +void checkFlow(double warmStart, size_t steps) {
-+  if (!(warmStart >= 0 && warmStart <= 1) || !steps)
++  if (!(warmStart >= 0 && warmStart <= 1) || !steps) {
 +    throw std::invalid_argument(
 +        "GPC needs warmStart in [0,1] and at least one flow step.");
++  }
 +}
 +
 +size_t sampleCount(size_t gaussian, size_t policy) {
 +  if (gaussian > std::numeric_limits<size_t>::max() - policy ||
-+      gaussian + policy == 0)
++      gaussian + policy == 0) {
 +    throw std::invalid_argument("Invalid GPC candidate counts.");
++  }
 +  return gaussian + policy;
 +}
 +
@@ -133990,8 +135612,9 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  const auto outputDim = checkedProduct(controlDim, horizon);
 +  const size_t maxIndex =
 +      static_cast<size_t>(std::numeric_limits<Eigen::Index>::max());
-+  if (!observationDim || observationDim >= maxIndex - outputDim)
++  if (!observationDim || observationDim >= maxIndex - outputDim) {
 +    throw std::invalid_argument("Invalid GPC observation dimension.");
++  }
 +  const auto inputDim = outputDim + observationDim + 1;
 +  checkedProduct(hiddenDim, inputDim);
 +  inputWeights_ = Matrix(hiddenDim, inputDim);
@@ -133999,8 +135622,9 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  hiddenBias_ = Vector::Zero(inputWeights_.rows());
 +  outputBias_ = Vector::Zero(outputDim);
 +  std::normal_distribution<double> init(0., 1. / std::sqrt(inputDim));
-+  for (Eigen::Index i = 0; i < inputWeights_.size(); ++i)
++  for (Eigen::Index i = 0; i < inputWeights_.size(); ++i) {
 +    inputWeights_.data()[i] = init(generator_);
++  }
 +}
 +
 +Vector GenerativePredictiveControl::features(const Vector& sequence,
@@ -134015,9 +135639,10 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +                                              const Matrix& previous) const {
 +  if (observation.size() != observationDim_ || previous.rows() != controlDim_ ||
 +      previous.cols() != horizon_ || !observation.allFinite() ||
-+      !previous.allFinite())
++      !previous.allFinite()) {
 +    throw std::invalid_argument(
 +        "GPC observation or previous plan has invalid shape or values.");
++  }
 +}
 +
 +Matrix GenerativePredictiveControl::generate(const Vector& observation,
@@ -134035,8 +135660,9 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  checkFlow(warmStart, flowSteps);
 +  Vector sequence =
 +      warmStart * Eigen::Map<const Vector>(previous.data(), previous.size());
-+  if (warmStart < 1.)
++  if (warmStart < 1.) {
 +    sequence += (1. - warmStart) * normalDraw(previous.size(), generator);
++  }
 +  const double step = 1. / static_cast<double>(flowSteps);
 +  for (size_t i = 0; i < flowSteps; ++i) {
 +    const Vector input =
@@ -134053,9 +135679,10 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    size_t flowSteps) const {
 +  checkInputs(observation, previous);
 +  checkFlow(warmStart, flowSteps);
-+  if (!(explorationStddev >= 0.) || !std::isfinite(explorationStddev))
++  if (!(explorationStddev >= 0.) || !std::isfinite(explorationStddev)) {
 +    throw std::invalid_argument(
 +        "GPC exploration spread must be finite and nonnegative.");
++  }
 +  const size_t count = sampleCount(gaussianSamples, policySamples);
 +  Matrix result(controlDim_, checkedProduct(horizon_, count));
 +  for (size_t i = 0; i < gaussianSamples; ++i) {
@@ -134064,9 +135691,10 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +        previous + explorationStddev * Eigen::Map<const Matrix>(
 +                                           draw.data(), controlDim_, horizon_);
 +  }
-+  for (size_t i = gaussianSamples; i < count; ++i)
++  for (size_t i = gaussianSamples; i < count; ++i) {
 +    controlTrajectory(result, static_cast<Eigen::Index>(i), horizon_) =
 +        generate(observation, previous, warmStart, flowSteps);
++  }
 +  return result;
 +}
 +
@@ -134097,13 +135725,15 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +      previousPlans.rows() != targets.rows() ||
 +      previousPlans.cols() != targets.cols() || !targets.cols() ||
 +      observations.cols() != targets.cols() || !observations.allFinite() ||
-+      !targets.allFinite() || !previousPlans.allFinite())
++      !targets.allFinite() || !previousPlans.allFinite()) {
 +    throw std::invalid_argument(
 +        "Invalid observation and control-sequence training matrices.");
++  }
 +  if (!gradientSteps || !batchSize || !(learningRate > 0) ||
 +      !std::isfinite(learningRate) || !(cosineWeight >= 0) ||
-+      !std::isfinite(cosineWeight))
++      !std::isfinite(cosineWeight)) {
 +    throw std::invalid_argument("Invalid GPC training parameters.");
++  }
 +  std::uniform_int_distribution<Eigen::Index> example(0, targets.cols() - 1);
 +  std::uniform_real_distribution<double> time(0, 1);
 +  checkedProduct(std::max(inputWeights_.rows(), inputWeights_.cols()),
@@ -134144,8 +135774,9 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    const Vector gradHidden = back.rowwise().sum(),
 +                 gradBias = out.rowwise().sum();
 +    if (!std::isfinite(loss) || !gradIn.allFinite() || !gradOut.allFinite() ||
-+        !gradHidden.allFinite() || !gradBias.allFinite())
++        !gradHidden.allFinite() || !gradBias.allFinite()) {
 +      throw std::domain_error("GPC flow gradient diverged.");
++    }
 +    if (useAdamW) {
 +      internal::adamUpdate(firstMoment_, secondMoment_, adamUpdates_,
 +                           {{inputWeights_, gradIn},
@@ -134170,9 +135801,10 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    const std::function<Vector(const Vector&, const Matrix&)>& scoreBatch,
 +    const std::function<Vector(const Vector&)>& weights) {
 +  if (!initialStates.rows() || !initialStates.allFinite() || !observe ||
-+      !advance || !scoreBatch || !weights)
++      !advance || !scoreBatch || !weights) {
 +    throw std::invalid_argument(
 +        "GPC training needs finite initial states and simulation callbacks.");
++  }
 +  const Eigen::Index count =
 +      checkedProduct(initialStates.cols(), p.episodeLength);
 +  const size_t candidatesPerStep =
@@ -134193,13 +135825,15 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +          candidates(y, nominal, p.gaussianSamples, p.policySamples,
 +                     p.explorationStddev, p.warmStart, p.flowSteps);
 +      const Vector costs = scoreBatch(x, batch);
-+      if (costs.size() != static_cast<Eigen::Index>(candidatesPerStep))
++      if (costs.size() != static_cast<Eigen::Index>(candidatesPerStep)) {
 +        throw std::invalid_argument("GPC requires one cost per candidate.");
++      }
 +      const Vector w = weights(costs);
 +      if (w.size() != costs.size() || !w.allFinite() || (w.array() < 0).any() ||
-+          std::abs(w.sum() - 1.) > 1e-8)
++          std::abs(w.sum() - 1.) > 1e-8) {
 +        throw std::invalid_argument(
 +            "GPC requires normalized nonnegative search weights.");
++      }
 +      observations.col(k) = y;
 +      previousPlans.col(k) =
 +          Eigen::Map<const Vector>(nominal.data(), nominal.size());
@@ -134208,8 +135842,9 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +      nominal = Eigen::Map<const Matrix>(targets.col(k).data(), controlDim_,
 +                                         horizon_);
 +      x = advance(x, nominal.col(0));
-+      if (x.size() != initialStates.rows() || !x.allFinite())
++      if (x.size() != initialStates.rows() || !x.allFinite()) {
 +        throw std::domain_error("GPC simulation produced an invalid state.");
++      }
 +    }
 +  }
 +  return fitBatch(observations, previousPlans, targets, p.gradientSteps,
@@ -134219,9 +135854,10 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +Vector GenerativePredictiveControl::riskCosts(const Matrix& costs,
 +                                              double tailFraction) {
 +  if (!costs.cols() || !(tailFraction >= 0 && tailFraction <= 1) ||
-+      !costs.allFinite())
++      !costs.allFinite()) {
 +    throw std::invalid_argument(
 +        "GPC domain risks require finite costs and a fraction in [0,1].");
++  }
 +  const double mass = tailFraction * static_cast<double>(costs.cols());
 +  Vector result(costs.rows());
 +  for (Eigen::Index i = 0; i < costs.rows(); ++i) {
@@ -134234,8 +135870,9 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    }
 +    const Eigen::Index whole = static_cast<Eigen::Index>(std::floor(mass));
 +    double total = sorted.head(whole).sum();
-+    if (whole < sorted.size())
++    if (whole < sorted.size()) {
 +      total += (mass - static_cast<double>(whole)) * sorted[whole];
++    }
 +    result[i] = total / mass;
 +  }
 +  return result;
@@ -134255,9 +135892,10 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +          },
 +          seed) {
 +  if (!policy ||
-+      covariance.rows() != static_cast<Eigen::Index>(policy->controlDim()))
++      covariance.rows() != static_cast<Eigen::Index>(policy->controlDim())) {
 +    throw std::invalid_argument(
 +        "GPC+ proposal covariance must match the policy controls.");
++  }
 +  checkFlow(warmStart, flowSteps);
 +}
 +
@@ -134412,7 +136050,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}  // namespace gtsam
 --- /dev/null
 +++ gtsam-4.3.0/gtsam_unstable/planning/PolicyAugmentedProposal.cpp
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,75 @@
 +// Copyright (c) Georgia Tech Research Corporation. See LICENSE for details.
 +// Authors: Akash Ratheesh and Frank Dellaert.
 +#include <gtsam_unstable/planning/PolicyAugmentedProposal.h>
@@ -134452,9 +136090,10 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +          static_cast<size_t>(std::numeric_limits<Eigen::Index>::max()) ||
 +      gaussianSamples >
 +          static_cast<size_t>(std::numeric_limits<Eigen::Index>::max()) -
-+              policySamples)
++              policySamples) {
 +    throw std::invalid_argument(
 +        "Invalid counts or missing generator for a policy-augmented proposal.");
++  }
 +}
 +
 +ControlBatch PolicyAugmentedProposal::sampleImpl(const State& state,
@@ -134465,9 +136104,10 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  const size_t total = sampler().numSamples() + policySamples_;
 +  if (!horizon ||
 +      total > static_cast<size_t>(std::numeric_limits<Eigen::Index>::max() /
-+                                  horizon))
++                                  horizon)) {
 +    throw std::invalid_argument(
 +        "Policy-augmented batch exceeds representable dimensions.");
++  }
 +  ControlBatch batch =
 +      GaussianProposal::sampleImpl(state, initial, dt, includeIncumbent);
 +  batch.controls.conservativeResize(Eigen::NoChange,
@@ -134476,9 +136116,10 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +       j < static_cast<Eigen::Index>(total); ++j) {
 +    const Matrix draw = generator_(initial, state.mean, policySeeds_());
 +    if (draw.rows() != state.mean.rows() || draw.cols() != horizon ||
-+        !draw.allFinite())
++        !draw.allFinite()) {
 +      throw std::invalid_argument(
 +          "Policy generator must return a finite plan of the nominal shape.");
++    }
 +    controlTrajectory(batch.controls, j, horizon) = draw;
 +  }
 +  return batch;
@@ -134543,7 +136184,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}  // namespace gtsam
 --- /dev/null
 +++ gtsam-4.3.0/gtsam_unstable/planning/PolicyOptimizationMPC.cpp
-@@ -0,0 +1,616 @@
+@@ -0,0 +1,630 @@
 +// Copyright (c) Georgia Tech Research Corporation. See LICENSE for details.
 +/**
 + * @file PolicyOptimizationMPC.cpp
@@ -134593,10 +136234,12 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +        dout_(Matrix::Zero(outputs, hidden)),
 +        db_(Vector::Zero(hidden)),
 +        dob_(Vector::Zero(outputs)) {
-+    for (Eigen::Index j = 0; j < input_.cols(); ++j)
++    for (Eigen::Index j = 0; j < input_.cols(); ++j) {
 +      input_.col(j) = normal(hidden, rng) / std::sqrt(inputs);
-+    for (Eigen::Index j = 0; j < output_.cols(); ++j)
++    }
++    for (Eigen::Index j = 0; j < output_.cols(); ++j) {
 +      output_.col(j) = 0.05 * normal(outputs, rng) / std::sqrt(hidden);
++    }
 +  }
 +
 +  Vector predict(const Vector& x) const {
@@ -134735,9 +136378,10 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +};
 +
 +void checkVector(const Vector& v, size_t dim) {
-+  if (static_cast<size_t>(v.size()) != dim || !v.allFinite())
++  if (static_cast<size_t>(v.size()) != dim || !v.allFinite()) {
 +    throw std::invalid_argument(
 +        "PO-MPC input vector has invalid dimension or nonfinite entries");
++  }
 +}
 +
 +double robustScale(std::vector<double> values) {
@@ -134815,8 +136459,9 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +        auto trajectory = controlTrajectory(batch.controls, i, horizon);
 +        for (Eigen::Index k = 0; k < horizon; ++k) {
 +          auto u = trajectory.col(k);
-+          if (i < static_cast<Eigen::Index>(policySamples))
++          if (i < static_cast<Eigen::Index>(policySamples)) {
 +            u = actor.distribution(state).sample(rng);
++          }
 +          if (std::isfinite(p.actionLimit)) {
 +            u = u.cwiseMax(-p.actionLimit).cwiseMin(p.actionLimit);
 +          }
@@ -134865,8 +136510,9 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +      return result;
 +    }
 +    PolicyOptimizationPlan result = search(x, warm, graph);
-+    if (p.horizon > 1)
++    if (p.horizon > 1) {
 +      warm.leftCols(p.horizon - 1) = result.mean.rightCols(p.horizon - 1);
++    }
 +    warm.rightCols(1).setZero();
 +    return result;
 +  }
@@ -134906,12 +136552,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +            p.learnedPrior ? prior.distribution(x) : sample.plan;
 +        Gaussian nextReference = reference;
 +        if (!pretrain && !sample.terminal) {
-+          if (p.learnedPrior)
++          if (p.learnedPrior) {
 +            nextReference = prior.distribution(sample.next);
-+          else if (hasSuccessor)
++          } else if (hasSuccessor) {
 +            nextReference = replay[i + 1].plan;
-+          else
++          } else {
 +            nextReference = freshPrior(sample.next, sample.taskCost);
++          }
 +        }
 +        const auto distribution = actor.distribution(x);
 +        const Vector action = distribution.sample(rng)
@@ -134998,8 +136645,9 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    targetQ.net.blend(q.net, p.targetMix);
 +    if (!pretrain) {
 +      actor.net.update(p.learningRate, examples.size(), p.useAdam);
-+      if (p.learnedPrior)
++      if (p.learnedPrior) {
 +        prior.net.update(p.learningRate, examples.size(), p.useAdam);
++      }
 +      regularizedQ.net.update(p.learningRate, examples.size(), p.useAdam);
 +      targetRegularizedQ.net.blend(regularizedQ.net, p.targetMix);
 +    }
@@ -135026,8 +136674,9 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +      !std::isfinite(p.entropyWeight) || !(p.valueLimit > 0) ||
 +      !std::isfinite(p.valueLimit) || !(p.temperature > 0) ||
 +      !std::isfinite(p.temperature) || !(p.learningRate > 0) ||
-+      !std::isfinite(p.learningRate))
++      !std::isfinite(p.learningRate)) {
 +    throw std::invalid_argument("Invalid PO-MPC dimensions or hyperparameters");
++  }
 +  impl_ = std::make_unique<Impl>(static_cast<Eigen::Index>(n),
 +                                 static_cast<Eigen::Index>(m), p);
 +}
@@ -135047,8 +136696,9 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +                                                       const Matrix& nominal) {
 +  if (nominal.rows() != static_cast<Eigen::Index>(impl_->m) ||
 +      nominal.cols() != static_cast<Eigen::Index>(impl_->p.horizon) ||
-+      !nominal.allFinite())
++      !nominal.allFinite()) {
 +    throw std::invalid_argument("Invalid nominal PO-MPC control sequence");
++  }
 +  checkVector(state, impl_->n);
 +  impl_->warm = nominal;
 +  return impl_->plan(state, nullptr);
@@ -135065,8 +136715,9 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +      !nominal.allFinite() || sampler.dim() != static_cast<size_t>(impl_->m) ||
 +      !sampler.numSamples() ||
 +      sampler.numSamples() > maximum / impl_->p.horizon ||
-+      policySamples > sampler.numSamples() || !iterations)
++      policySamples > sampler.numSamples() || !iterations) {
 +    throw std::invalid_argument("Invalid PO-MPC search configuration");
++  }
 +  return impl_->search(state, nominal, nullptr, GaussianProposal(sampler),
 +                       policySamples, update, iterations);
 +}
@@ -135110,9 +136761,10 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +      plan.mean.cols() != static_cast<Eigen::Index>(self.p.horizon) ||
 +      plan.stddev.rows() != plan.mean.rows() ||
 +      plan.stddev.cols() != plan.mean.cols() || !plan.mean.allFinite() ||
-+      !plan.stddev.allFinite() || (plan.stddev.array() <= 0.).any())
++      !plan.stddev.allFinite() || (plan.stddev.array() <= 0.).any()) {
 +    throw std::invalid_argument(
 +        "Invalid observed reward or planning distribution");
++  }
 +  self.replay.push_back({state,
 +                         plan.action,
 +                         nextState,
@@ -135123,16 +136775,19 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  if (self.replay.size() > self.p.replayCapacity) self.replay.pop_front();
 +  ++self.observed;
 +  if (terminal) reset();
-+  if (self.observed == self.p.warmupSteps)
++  if (self.observed == self.p.warmupSteps) {
 +    for (size_t i = 0; i < self.p.warmupSteps; ++i) self.trainOne(true);
++  }
 +  if (self.observed > self.p.warmupSteps && self.p.updateInterval &&
-+      self.observed % self.p.updateInterval == 0)
++      self.observed % self.p.updateInterval == 0) {
 +    train(1);
++  }
 +}
 +
 +void PolicyOptimizationMPC::train(size_t updates) {
-+  if (updates && impl_->replay.empty())
++  if (updates && impl_->replay.empty()) {
 +    throw std::logic_error("PO-MPC training requires an observed transition");
++  }
 +  for (size_t i = 0; i < updates; ++i) impl_->trainOne(false);
 +}
 +void PolicyOptimizationMPC::reset() {
@@ -136793,6 +138448,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +
 +}  // namespace gtsam::internal
 --- /dev/null
++++ gtsam-4.3.0/gtsam_unstable/planning/tests/.clang-tidy
+@@ -0,0 +1,4 @@
++InheritParentConfig: true
++Checks: >-
++  -google-build-using-namespace,
++  -bugprone-throwing-static-initialization
+--- /dev/null
 +++ gtsam-4.3.0/gtsam_unstable/planning/tests/CMakeLists.txt
 @@ -0,0 +1,6 @@
 +# Authors: Frank Dellaert and Akash Ratheesh
@@ -136803,7 +138465,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +gtsamAddTestsGlob(planning_unstable "test*.cpp" "${excluded_tests}" "gtsam_unstable")
 --- /dev/null
 +++ gtsam-4.3.0/gtsam_unstable/planning/tests/testGenerativePredictiveControl.cpp
-@@ -0,0 +1,164 @@
+@@ -0,0 +1,165 @@
 +// Copyright (c) Georgia Tech Research Corporation. See LICENSE for details.
 +
 +/**
@@ -136912,9 +138574,10 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    Values initial;
 +    initial.insert(X(0), Vector1{x[0]});
 +    Vector costs(samples.cols() / 2);
-+    for (Eigen::Index j = 0; j < costs.size(); ++j)
++    for (Eigen::Index j = 0; j < costs.size(); ++j) {
 +      costs[j] = cost.error(
 +          planner.rollout(initial, samples.middleCols(2 * j, 2), dynamics));
++    }
 +    return costs;
 +  };
 +  GPCTrainingParams params;
@@ -137121,7 +138784,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}
 --- /dev/null
 +++ gtsam-4.3.0/gtsam_unstable/planning/tests/testPolicyAugmentedProposal.cpp
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,114 @@
 +// Copyright (c) Georgia Tech Research Corporation. See LICENSE for details.
 +/**
 + * @file testPolicyAugmentedProposal.cpp
@@ -137200,7 +138863,8 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +      [&](const Values& v, const Matrix& mean, std::uint64_t seed) {
 +        const double x = v.at<Vector1>(stateKeys()[0])[0];
 +        draws.emplace_back(x, seed);
-+        return Matrix::Constant(1, mean.cols(), x + double(seed % 100) / 100.);
++        return Matrix::Constant(1, mean.cols(),
++                                x + static_cast<double>(seed % 100) / 100.);
 +      },
 +      23);
 +  Planner planner(stateKeys(), controlKeys(), 1.);
@@ -137237,7 +138901,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}
 --- /dev/null
 +++ gtsam-4.3.0/gtsam_unstable/planning/tests/testPolicyOptimizationMPC.cpp
-@@ -0,0 +1,343 @@
+@@ -0,0 +1,346 @@
 +// Copyright (c) Georgia Tech Research Corporation. See LICENSE for details.
 +/**
 + * @file testPolicyOptimizationMPC.cpp
@@ -137288,9 +138952,10 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  for (double desired : {-1., 1.}) {
 +    PolicyOptimizationMPC policy(2, 1, p);
 +    NonlinearFactorGraph graph;
-+    for (size_t k = 0; k < p.horizon; ++k)
++    for (size_t k = 0; k < p.horizon; ++k) {
 +      graph.addPrior(symbol_shorthand::U(k), Vector(Vector1{desired}),
 +                     noiseModel::Isotropic::Sigma(1, 0.1));
++    }
 +    const auto result = policy.plan(state, graph);
 +    EXPECT_LONGS_EQUAL(2, result.mean.cols());
 +    EXPECT(desired * result.action[0] > 0.65);
@@ -137332,8 +138997,9 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +      Matrix::Constant(1, static_cast<Eigen::Index>(p.horizon), 0.4);
 +  behavior.action = behavior.mean.col(0);
 +  const auto initial = policy.policyMean(state);
-+  for (size_t i = 0; i < p.replayCapacity + 2; ++i)
++  for (size_t i = 0; i < p.replayCapacity + 2; ++i) {
 +    policy.observe(state, behavior, 0., state, true);
++  }
 +  EXPECT_LONGS_EQUAL(p.replayCapacity, policy.replaySize());
 +  policy.train(20);
 +  EXPECT(policy.policyMean(state)[0] > initial[0] + 0.1);
@@ -137465,8 +139131,9 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +      Matrix::Constant(1, static_cast<Eigen::Index>(p.horizon), p.maxStddev);
 +  behavior.action = zero;
 +  const double original = learner.regularizedValue(zero, zero);
-+  for (size_t i = 0; i < p.warmupSteps; ++i)
++  for (size_t i = 0; i < p.warmupSteps; ++i) {
 +    learner.observe(zero, behavior, 1.5, zero, true);
++  }
 +  EXPECT(learner.bootstrapValue(zero, zero) > original);
 +  EXPECT_DOUBLES_EQUAL(original, learner.regularizedValue(zero, zero), 1e-12);
 +}
@@ -138715,6 +140382,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 + "nbformat": 4,
 + "nbformat_minor": 5
 +}
+--- /dev/null
++++ gtsam-4.3.0/gtsam_unstable/slam/tests/.clang-tidy
+@@ -0,0 +1,4 @@
++InheritParentConfig: true
++Checks: >-
++  -google-build-using-namespace,
++  -bugprone-throwing-static-initialization
 --- gtsam-4.3.0.orig/gtsam_unstable/slam/tests/testBiasedGPSFactor.cpp
 +++ gtsam-4.3.0/gtsam_unstable/slam/tests/testBiasedGPSFactor.cpp
 @@ -77,6 +77,35 @@ TEST(BiasedGPSFactor, jacobian) {
@@ -216297,7 +217971,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +      }
 --- /dev/null
 +++ gtsam-4.3.0/scripts/check_code_quality.py
-@@ -0,0 +1,338 @@
+@@ -0,0 +1,352 @@
 +#!/usr/bin/env python3
 +"""Check GTSAM-specific source conventions that can be enforced mechanically."""
 +
@@ -216308,10 +217982,9 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +import sys
 +
 +
-+SOURCE_SUFFIXES = {".h", ".hpp", ".c", ".cc", ".cpp", ".cxx", ".cu", ".cuh", ".i"}
-+
-+# Real C++/CUDA source suffixes, excluding .i wrapper-interface files.
-+CPP_SOURCE_SUFFIXES = {".h", ".hpp", ".c", ".cc", ".cpp", ".cxx", ".cu", ".cuh"}
++HEADER_SUFFIXES = {".h", ".hpp", ".cuh"}
++CPP_SOURCE_SUFFIXES = HEADER_SUFFIXES | {".c", ".cc", ".cpp", ".cxx", ".cu"}
++SOURCE_SUFFIXES = CPP_SOURCE_SUFFIXES | {".i"}
 +
 +# Existing wrapper registration of an experimental filter.
 +UNSTABLE_WRAPPER_INCLUDE = (
@@ -216389,8 +218062,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +# Ignoring comments and literals avoids reporting examples in documentation.
 +TOKENS = re.compile(
 +    r'(?P<include>^[ \t]*#[ \t]*include[ \t]*[<"](?P<header>[^>"\n]+)[>"])'
-+    r'|//[^\n]*'
-+    r'|(?P<block_comment>/\*[\s\S]*?\*/)'
++    r'|(?P<comment>//[^\n]*|/\*[\s\S]*?\*/)'
 +    r'|R"(?P<delimiter>[^\s()\\]{0,16})\([\s\S]*?\)(?P=delimiter)"'
 +    r'|"(?:\\[\s\S]|[^"\\])*"'
 +    r"|(?<!\w)(?:u8|[uUL])?'(?:\\[^\n]|[^'\\\n])*'"
@@ -216401,10 +218073,15 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    re.MULTILINE,
 +)
 +
-+DOC_COMMENT_MESSAGE = "Use /// for a single-line documentation comment instead of /** ... */."
++DOC_COMMENT_MESSAGE = (
++    "Use /// for single-line API documentation and /** ... */ for multiline API documentation."
++)
++ORDINARY_COMMENT_MESSAGE = (
++    "Use // or /* ... */ here. Reserve Doxygen comments for API headers."
++)
 +
 +TEST_COMMENT_MESSAGE = (
-+    "Add a short // comment immediately above TEST() "
++    "Add a short // comment immediately above TEST() or TEST_F() "
 +    "explaining the behavior being verified."
 +)
 +
@@ -216456,7 +218133,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    """Return a unified diff of C++ changes vs base, or the merge base
 +    with origin/develop when base is None."""
 +    base_args = [base] if base else ["--merge-base", "origin/develop"]
-+    pathspecs = pathspecs or ["**/*.cpp", "**/*.h", "**/*.hpp"]
++    pathspecs = pathspecs or [f"**/*{suffix}" for suffix in sorted(CPP_SOURCE_SUFFIXES)]
 +    cmd = [
 +        "git", "diff", *base_args, "--no-ext-diff", "--no-color", "--unified=0",
 +        "--diff-filter=AMR", "--", *[f":(glob){spec}" for spec in pathspecs],
@@ -216491,11 +218168,31 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    return None
 +
 +
++def check_comment(comment, api_header):
++    """Check documentation syntax, leaving ordinary comments and dividers alone."""
++    if not comment.startswith(("///", "//!", "/**", "/*!")):
++        return None
++    if re.fullmatch(r"[/\s*=_~#-]+", comment):
++        return None
++    if not api_header:
++        return ORDINARY_COMMENT_MESSAGE
++    if comment.startswith(("//!", "/*!")) or (
++        comment.startswith("/**") and "\n" not in comment
++    ):
++        return DOC_COMMENT_MESSAGE
++    return None
++
++
 +def check_source(path, source, style=False):
 +    """Yield (line number, diagnostic) for each convention violation.
-+    style additionally enables the two comment rules, which have too
-+    large a pre-existing backlog to run unconditionally otherwise."""
-+    parts = PurePosixPath(path).parts
++    Style checks are opt-in so existing comments can be updated incrementally."""
++    source_path = PurePosixPath(path)
++    parts = source_path.parts
++    check_style = style and source_path.suffix in CPP_SOURCE_SUFFIXES
++    api_header = (
++        source_path.suffix in HEADER_SUFFIXES
++        and not NON_LIBRARY_DIRS.intersection(parts[:-1])
++    )
 +    stable = path.startswith("gtsam/")
 +    module = parts[1] if stable and len(parts) >= 3 else None
 +    check_modules = (
@@ -216509,7 +218206,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +        header = token.group("header")
 +        identifier = token.group("identifier")
 +        deprecated_attr = token.group("deprecated_attr")
-+        block_comment = token.group("block_comment")
++        comment = token.group("comment")
 +        test_macro = token.group("test_macro")
 +        message = None
 +        if header and stable:
@@ -216540,7 +218237,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +            and path not in DEPRECATED_EXCEPTION_FILES
 +        ):
 +            message = "Use IndeterminateSystemException (the supported spelling)."
-+        elif deprecated_attr and PurePosixPath(path).suffix in CPP_SOURCE_SUFFIXES:
++        elif deprecated_attr and source_path.suffix in CPP_SOURCE_SUFFIXES:
 +            message = (
 +                "Use GTSAM's versioned deprecation mechanism instead of a "
 +                "standalone [[deprecated]] attribute: wrap the declaration, "
@@ -216548,22 +218245,14 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +                "#ifdef GTSAM_ALLOW_DEPRECATED_SINCE_V43 with a "
 +                "/// @deprecated comment naming the replacement."
 +            )
-+        elif (
-+            style
-+            and block_comment
-+            and block_comment.startswith("/**")
-+            and "\n" not in block_comment
-+            and PurePosixPath(path).suffix in CPP_SOURCE_SUFFIXES
-+        ):
-+            message = DOC_COMMENT_MESSAGE
-+        elif (
-+            style
-+            and test_macro
-+            and PurePosixPath(path).suffix in CPP_SOURCE_SUFFIXES
-+        ):
++        elif check_style and comment:
++            message = check_comment(comment, api_header)
++        elif check_style and test_macro:
 +            line_index = source.count("\n", 0, token.start())
 +            previous_line = lines[line_index - 1].strip() if line_index > 0 else ""
-+            if not previous_line.startswith("//"):
++            if not re.match(r"//(?![/!])", previous_line) or not any(
++                char.isalnum() for char in previous_line
++            ):
 +                message = TEST_COMMENT_MESSAGE
 +
 +        if message:
@@ -216573,9 +218262,8 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +def main(argv=None):
 +    """Full-repo scan by default; --diff compares against origin/develop
 +    (or --base <ref>) and limits the core rules to each changed file's
-+    full content, not just its added lines. --style opts into the two
-+    comment rules, independently of --diff; under --diff, --style's
-+    rules are further limited to added lines."""
++    full content, not just its added lines. --style opts into comment
++    checks. Under --diff, check new comment openers and affected tests."""
 +    argv = sys.argv[1:] if argv is None else argv
 +    root = Path(__file__).resolve().parents[1]
 +    diff_mode = "--diff" in argv
@@ -216613,7 +218301,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +        for line, message in check_source(path, source, style=style):
 +            if diff_mode:
 +                changed = ranges.get(path, [])
-+                if message == DOC_COMMENT_MESSAGE:
++                if message in (DOC_COMMENT_MESSAGE, ORDINARY_COMMENT_MESSAGE):
 +                    if not line_in_ranges(line, changed):
 +                        continue
 +                elif message == TEST_COMMENT_MESSAGE:
@@ -216714,7 +218402,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  -regex '.*\.cpp' -only-check-in-db -warnings-as-errors '*'
 --- /dev/null
 +++ gtsam-4.3.0/scripts/test_code_quality.py
-@@ -0,0 +1,296 @@
+@@ -0,0 +1,374 @@
 +"""Regression tests for the lightweight GTSAM source checks."""
 +
 +import tempfile
@@ -216724,6 +218412,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +
 +from check_code_quality import (
 +    DOC_COMMENT_MESSAGE,
++    ORDINARY_COMMENT_MESSAGE,
 +    TEST_COMMENT_MESSAGE,
 +    check_source,
 +    compute_local_diff,
@@ -216834,6 +218523,69 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +        self.assertEqual(list(check_source("gtsam/base/Foo.h", "/* not doxygen */\nint x;", style=True)), [])
 +        self.assertEqual(list(check_source("gtsam/base/Foo.i", "/** does a thing */\nint x;", style=True)), [])
 +        self.assertEqual(list(check_source("gtsam/base/Foo.h", "/** does a thing */\nint x;")), [])
++        self.assertEqual(
++            list(check_source("gtsam/base/tests/testFoo.cpp", "/*********/\nint x;", style=True)), [])
++
++    def test_api_header_documentation(self):
++        for path in ("gtsam/base/Foo.h", "gtsam_unstable/foo/Bar.hpp", "gtsam/linear/Foo.cuh"):
++            with self.subTest(path=path):
++                source = "/// Short summary.\n/**\n * More detail.\n */\n/** Single line. */"
++                self.assertEqual(
++                    list(check_source(path, source, style=True)), [(5, DOC_COMMENT_MESSAGE)]
++                )
++
++    def test_decorative_dividers_are_allowed_everywhere(self):
++        source = "/*********/\n/* ***** */\n//***********\n////////////\n"
++        for path in (
++            "gtsam/base/Foo.h", "gtsam/base/Foo.cpp", "gtsam/base/tests/testFoo.cpp",
++            "examples/Foo.cpp", "timing/timeFoo.cpp",
++        ):
++            with self.subTest(path=path):
++                self.assertEqual(list(check_source(path, source, style=True)), [])
++
++    def test_use_ordinary_comments_outside_api_headers(self):
++        for path in (
++            "gtsam/base/Foo.cpp", "gtsam/base/tests/testFoo.cpp", "tests/fixture.h",
++            "gtsam_unstable/examples/Foo.h", "examples/Foo.cpp", "timing/timeFoo.cpp",
++        ):
++            for comment in (
++                "/// Summary", "/** Summary */", "/**\n * @file Foo.cpp\n */",
++                "//! Summary", "/*! Summary */", "int x; ///< Coordinate",
++            ):
++                with self.subTest(path=path, comment=comment):
++                    self.assertEqual(
++                        list(check_source(path, comment, style=True)), [(1, ORDINARY_COMMENT_MESSAGE)]
++                    )
++                    self.assertEqual(list(check_source(path, comment)), [])
++
++    def test_documentation_markers_inside_comments_and_literals(self):
++        source = '''// Use /// in headers.
++/* Example of a /// comment. */
++const char* text = "/** literal */";
++const char* raw = R"doc(
++/// Example
++TEST(Not, Code) {}
++)doc";
++'''
++        self.assertEqual(list(check_source("tests/testFoo.cpp", source, style=True)), [])
++
++    def test_divider_does_not_describe_a_test(self):
++        for divider in ("/*********/", "//*********", "///////", "//____", "//"):
++            with self.subTest(divider=divider):
++                source = divider + "\nTEST_F(Suite, Example) {}"
++                self.assertEqual(
++                    list(check_source("tests/testFoo.cpp", source, style=True)),
++                    [(2, TEST_COMMENT_MESSAGE)],
++                )
++                described = divider + "\n// Checks the result.\nTEST_F(Suite, Example) {}"
++                self.assertEqual(list(check_source("tests/testFoo.cpp", described, style=True)), [])
++
++    def test_doxygen_does_not_replace_a_test_description(self):
++        source = "/// Checks the result.\nTEST(Suite, Example) {}"
++        self.assertEqual(
++            list(check_source("tests/testFoo.cpp", source, style=True)),
++            [(1, ORDINARY_COMMENT_MESSAGE), (2, TEST_COMMENT_MESSAGE)],
++        )
 +
 +    def test_test_macro_comment(self):
 +        self.assertTrue(list(check_source("gtsam/base/tests/testFoo.cpp", "TEST(Suite, Case) {\n}\n", style=True)))
@@ -216928,6 +218680,20 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +
 +
 +class MainDiffModeTest(unittest.TestCase):
++    def test_only_new_documentation_comments_are_flagged_in_tests(self):
++        with tempfile.TemporaryDirectory() as tmp_dir:
++            root = Path(tmp_dir)
++            path = root / "tests/testFoo.cpp"
++            path.parent.mkdir()
++            path.write_text("/**\n * @file testFoo.cpp\n */\nint x;\n/// New comment.\nint y;\n")
++            diff = "+++ b/tests/testFoo.cpp\n@@ -4,0 +5,2 @@\n+/// New comment.\n+int y;\n"
++            with patch("check_code_quality.__file__", str(root / "scripts/check_code_quality.py")), \
++                 patch("check_code_quality.compute_local_diff", return_value=diff), \
++                 patch("check_code_quality.print") as printed:
++                self.assertEqual(main(["--diff", "--style"]), 1)
++            printed.assert_any_call(f"tests/testFoo.cpp:5: {ORDINARY_COMMENT_MESSAGE}")
++            printed.assert_any_call("Found 1 GTSAM code quality violation(s).")
++
 +    def test_diff_mode_computes_its_own_diff(self):
 +        with patch("check_code_quality.compute_local_diff", return_value="") as diff_mock:
 +            self.assertEqual(main(["--diff"]), 0)
@@ -217068,6 +218834,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +
 +if __name__ == "__main__":
 +    sys.exit(main())
+--- /dev/null
++++ gtsam-4.3.0/tests/.clang-tidy
+@@ -0,0 +1,4 @@
++InheritParentConfig: true
++Checks: >-
++  -google-build-using-namespace,
++  -bugprone-throwing-static-initialization
 --- gtsam-4.3.0.orig/tests/testDoglegOptimizer.cpp
 +++ gtsam-4.3.0/tests/testDoglegOptimizer.cpp
 @@ -195,6 +195,33 @@ TEST(DoglegOptimizer, IterateLineSearch)
@@ -217344,6 +219117,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  int main() {
    TestResult tr;
    return TestRegistry::runAllTests(tr);
+--- /dev/null
++++ gtsam-4.3.0/timing/.clang-tidy
+@@ -0,0 +1,4 @@
++InheritParentConfig: true
++Checks: >-
++  -google-build-using-namespace,
++  -bugprone-throwing-static-initialization
 --- gtsam-4.3.0.orig/timing/README.md
 +++ gtsam-4.3.0/timing/README.md
 @@ -22,6 +22,32 @@ These helpers are private to the timing
@@ -219304,7 +221084,38 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}
 --- gtsam-4.3.0.orig/timing/timeShonanInitialization.cpp
 +++ gtsam-4.3.0/timing/timeShonanInitialization.cpp
-@@ -506,7 +506,7 @@ ShonanAveraging3::Parameters shonanParam
+@@ -138,7 +138,10 @@ struct TrialResult {
+   double initializationSeconds = 0.0;
+   double solveSeconds = 0.0;
+   double qcqpBuildSeconds = std::numeric_limits<double>::quiet_NaN();
++  double qcqpCompileSeconds = std::numeric_limits<double>::quiet_NaN();
++  double qcqpLiftSeconds = std::numeric_limits<double>::quiet_NaN();
+   double localSolveSeconds = std::numeric_limits<double>::quiet_NaN();
++  double roundingSeconds = std::numeric_limits<double>::quiet_NaN();
+   double certificateSeconds = std::numeric_limits<double>::quiet_NaN();
+   double initialCost = std::numeric_limits<double>::quiet_NaN();
+   double finalCost = std::numeric_limits<double>::quiet_NaN();
+@@ -154,7 +157,10 @@ struct MethodSummary {
+   gtsam::timing::TimingSummary solve;
+   gtsam::timing::TimingSummary total;
+   optional<gtsam::timing::TimingSummary> qcqpBuild;
++  optional<gtsam::timing::TimingSummary> qcqpCompile;
++  optional<gtsam::timing::TimingSummary> qcqpLift;
+   optional<gtsam::timing::TimingSummary> localSolve;
++  optional<gtsam::timing::TimingSummary> rounding;
+   optional<gtsam::timing::TimingSummary> certificate;
+   optional<gtsam::timing::TimingSummary> initialCost;
+   optional<gtsam::timing::TimingSummary> finalCost;
+@@ -221,7 +227,7 @@ string usage() {
+          "Action\n"
+          "  --help                          Show this message\n"
+          "\nSpecify at most one of dataset, --dataset, and --g2o-directory. "
+-         "The console table reports rounded integer milliseconds.\n"
++         "The main table reports rounded integer milliseconds.\n"
+          "Both staircases run from p=3 through p=10. "
+          "Disconnected inputs are reduced to their largest component.\n"
+          "\nBefore: chordal initialization with PCG.\n"
+@@ -506,7 +512,7 @@ ShonanAveraging3::Parameters shonanParam
  Values qcqpInitialValues(const Values& rotations) {
    Values initial;
    for (const auto& [key, rotation] : rotations.extract<Rot3>()) {
@@ -219313,7 +221124,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    }
    return initial;
  }
-@@ -534,7 +534,7 @@ Values extractRoundedRotations(const gts
+@@ -534,7 +540,7 @@ Values extractRoundedRotations(const gts
    alignBlockDeterminants(&rounded);
    Values rotations;
    for (const auto& [key, rotation] :
@@ -219322,6 +221133,147 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      rotations.insert(key, rotation);
    }
    return rotations;
+@@ -605,12 +611,16 @@ TrialResult runTrial(const string& initi
+       const gtsam::RiemannianStaircaseResult bmResult = optimizer.optimize();
+       result.minimumEigenvalue = bmResult.minEigenvalue;
+       result.rankReached = bmResult.finalRank;
++      const auto& setup = bmResult.qcqpBuildTimePerLevel;
++      result.qcqpCompileSeconds = setup.front();
++      result.qcqpLiftSeconds =
++          std::accumulate(setup.begin() + 1, setup.end(), 0.0);
+       result.qcqpBuildSeconds =
+-          std::accumulate(bmResult.qcqpBuildTimePerLevel.begin(),
+-                          bmResult.qcqpBuildTimePerLevel.end(), 0.0);
++          result.qcqpCompileSeconds + result.qcqpLiftSeconds;
+       result.localSolveSeconds =
+           std::accumulate(bmResult.nlpTimePerLevel.begin(),
+                           bmResult.nlpTimePerLevel.end(), 0.0);
++      result.roundingSeconds = bmResult.roundingTime;
+       result.certificateSeconds =
+           std::accumulate(bmResult.verifyTimePerLevel.begin(),
+                           bmResult.verifyTimePerLevel.end(), 0.0);
+@@ -669,8 +679,9 @@ optional<MethodSummary> summarizeMethod(
+   vector<double> initialization;
+   vector<double> solve;
+   vector<double> total;
+-  vector<double> qcqpBuild;
++  vector<double> qcqpBuild, qcqpCompile, qcqpLift;
+   vector<double> localSolve;
++  vector<double> rounding;
+   vector<double> certificate;
+   vector<double> initialCost;
+   vector<double> finalCost;
+@@ -684,6 +695,9 @@ optional<MethodSummary> summarizeMethod(
+     total.push_back(result.totalSeconds());
+     if (std::isfinite(result.qcqpBuildSeconds)) {
+       qcqpBuild.push_back(result.qcqpBuildSeconds);
++      qcqpCompile.push_back(result.qcqpCompileSeconds);
++      qcqpLift.push_back(result.qcqpLiftSeconds);
++      rounding.push_back(result.roundingSeconds);
+     }
+     if (std::isfinite(result.localSolveSeconds)) {
+       localSolve.push_back(result.localSolveSeconds);
+@@ -714,7 +728,10 @@ optional<MethodSummary> summarizeMethod(
+       summarize(solve),
+       summarize(total),
+       optionalSummary(qcqpBuild),
++      optionalSummary(qcqpCompile),
++      optionalSummary(qcqpLift),
+       optionalSummary(localSolve),
++      optionalSummary(rounding),
+       optionalSummary(certificate),
+       optionalSummary(initialCost),
+       optionalSummary(finalCost),
+@@ -752,6 +769,7 @@ void writeCsv(const vector<DatasetBenchm
+             "rotations,measurements,run_index,success,p_reached,"
+             "initialization_seconds,solve_seconds,total_seconds,"
+             "qcqp_build_seconds,local_solve_seconds,certificate_seconds,"
++            "qcqp_compile_seconds,qcqp_lift_seconds,rounding_seconds,"
+             "initial_cost,final_cost,minimum_eigenvalue,error\n";
+   output << std::fixed << std::setprecision(9);
+   for (const DatasetBenchmark& benchmark : benchmarks) {
+@@ -765,7 +783,9 @@ void writeCsv(const vector<DatasetBenchm
+              << ',' << result.solveSeconds << ',' << result.totalSeconds()
+              << ',' << result.qcqpBuildSeconds << ','
+              << result.localSolveSeconds << ',' << result.certificateSeconds
+-             << ',' << result.initialCost << ',' << result.finalCost << ','
++             << ',' << result.qcqpCompileSeconds << ','
++             << result.qcqpLiftSeconds << ',' << result.roundingSeconds << ','
++             << result.initialCost << ',' << result.finalCost << ','
+              << result.minimumEigenvalue << ',' << std::quoted(result.error)
+              << '\n';
+     }
+@@ -788,18 +808,20 @@ void writeBenchmarkActionJson(const vect
+           {prefix + initializer + "/solve", "s", summary->solve.mean});
+       metrics.push_back(
+           {prefix + initializer + "/total", "s", summary->total.mean});
+-      if (summary->qcqpBuild) {
+-        metrics.push_back({prefix + initializer + "/qcqp_build", "s",
+-                           summary->qcqpBuild->mean});
+-      }
+-      if (summary->localSolve) {
+-        metrics.push_back({prefix + initializer + "/local_solve", "s",
+-                           summary->localSolve->mean});
+-      }
+-      if (summary->certificate) {
+-        metrics.push_back({prefix + initializer + "/certificate", "s",
+-                           summary->certificate->mean});
+-      }
++      const auto addPhase =
++          [&](const string& name,
++              const optional<gtsam::timing::TimingSummary>& phase) {
++            if (phase) {
++              metrics.push_back(
++                  {prefix + initializer + "/" + name, "s", phase->mean});
++            }
++          };
++      addPhase("qcqp_build", summary->qcqpBuild);
++      addPhase("qcqp_compile", summary->qcqpCompile);
++      addPhase("qcqp_lift", summary->qcqpLift);
++      addPhase("rounding", summary->rounding);
++      addPhase("local_solve", summary->localSolve);
++      addPhase("certificate", summary->certificate);
+       metrics.push_back({prefix + initializer + "/rank_reached", "rank",
+                          static_cast<double>(summary->maximumRank)});
+       metrics.push_back(
+@@ -918,21 +940,28 @@ void printSummary(const Options& options
+     for (const string& method : options.methods) {
+       if (!isBmMethod(method)) continue;
+       const auto summary = summarizeMethod(benchmark.results, method);
+-      if (!summary || !summary->qcqpBuild || !summary->localSolve ||
+-          !summary->certificate) {
++      if (!summary || !summary->qcqpCompile || !summary->qcqpLift ||
++          !summary->localSolve || !summary->certificate || !summary->rounding) {
+         continue;
+       }
+       if (!printedBreakdownHeader) {
+-        std::cout << "\nBM phase times are QCQP build/local solve/certificate "
+-                     "milliseconds.\n\n"
+-                  << "| Dataset | Method | Build/Local/Certificate |\n"
+-                  << "|---|---|---|\n";
++        std::cout
++            << "\nBM phases show initial QCQP and Q assembly, cumulative "
++               "higher-rank setup, "
++               "local solve (including Hessian expansion), certificate and SVD "
++               "rounding in milliseconds.\n\n"
++            << "| Dataset | Method | Compile/Ranks/Local/Certificate/Round |\n"
++            << "|---|---|---|\n";
+         printedBreakdownHeader = true;
+       }
++      // Rank views often take only tens of microseconds.
+       std::cout << "| " << dataset << " | " << method << " | "
+-                << milliseconds(summary->qcqpBuild->mean) << "/"
+-                << milliseconds(summary->localSolve->mean) << "/"
+-                << milliseconds(summary->certificate->mean) << " ms |\n";
++                << std::fixed << std::setprecision(3)
++                << 1000.0 * summary->qcqpCompile->mean << "/"
++                << 1000.0 * summary->qcqpLift->mean << "/"
++                << 1000.0 * summary->localSolve->mean << "/"
++                << 1000.0 * summary->certificate->mean << "/"
++                << 1000.0 * summary->rounding->mean << " ms |\n";
+     }
+   }
+ }
 --- /dev/null
 +++ gtsam-4.3.0/timing/timeTableFactorSubset.cpp
 @@ -0,0 +1,127 @@
