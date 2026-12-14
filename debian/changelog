@@ -1,10 +1,20 @@
-gtsam (4.3.0-0ubuntu14~126.gbp34ba54) UNRELEASED; urgency=medium
+gtsam (4.3.0-0ubuntu14~127.gbpe56f98) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @e56f98c9144b1c76642123fff59ecdce578ab46b **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @34ba54007b701c96f108db323c0d67168bfe36ca **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Mon, 14 Dec 2026 19:45:50 +0000
+  [ Frank Dellaert ]
+  * Batch double-difference pseudoranges by reference satellite and model shared noise
+  * Use correlated pseudorange batches in the RTK example and report periodic float errors
+  * Use ordinary comments in hybrid implementation and test
+  * Guard DD noise construction and preserve scalar weights on rejected targets
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Mon, 14 Dec 2026 22:22:24 +0000
 
 gtsam (4.3.0-0ubuntu14~125.gbp3ab3b7) resolute; urgency=medium
 

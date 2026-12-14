@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Borglab Builder <borglab.launchpad@gmail.com>
-Date: Dec, 14 2026 19:43:16 +0000
+Date: Dec, 14 2026 22:22:26 +0000
 Subject: [PATCH] <short summary of the patch>
 
 TODO: Put a short summary on the line above and replace this paragraph
@@ -72365,7 +72365,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  }
  
  /* ************************************************************************* */
-+/// Check that likelihood rejects values missing a frontal variable.
++// Check that likelihood rejects values missing a frontal variable.
 +TEST(HybridGaussianConditional, LikelihoodMissingFrontal) {
 +  using namespace equal_constants;
 +  const VectorValues parentsOnly{{X(0), Vector1(5.0)}};
@@ -82164,6 +82164,17 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
  namespace gtsam {
  
+@@ -68,8 +73,8 @@ GTSAM_EXPORT double geodist(const Point3
+  * range (with Sagnac-corrected geodist) plus its Jacobian w.r.t. the rover or
+  * antenna ECEF position.
+  *
+- * Used by both the pseudorange and carrier-phase DD factors so the DD
+- * geometry/Jacobian implementation is shared.
++ * Both carrier-phase DD factors use this scalar model. Batched pseudorange
++ * factors cache the same base-side geometry in DoubleDifferencePseudoranges.
+  */
+ struct GTSAM_EXPORT DoubleDifferenceData {
+   double rovRef = 0;      ///< Rover observation for ref satellite [m].
 @@ -143,6 +148,12 @@ struct GTSAM_EXPORT LeverArm {
                           PoseFrame* frame = nullptr) const;
  
@@ -83104,7 +83115,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +
 +//***************************************************************************
 +// PseudorangeMeasurement
-+//***************************************************************************
+ //***************************************************************************
 +PseudorangeMeasurement::PseudorangeMeasurement(
 +    const double measuredPseudorange, const Point3& satellitePosition,
 +    const double satelliteClockBias, const double sigma)
@@ -83137,7 +83148,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +         traits<double>::Equals(sigma, other.sigma, tol);
 +}
 +
- //***************************************************************************
++//***************************************************************************
 +// PseudorangeFactor
 +//***************************************************************************
 +PseudorangeFactor::PseudorangeFactor(
@@ -83212,6 +83223,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -  // Compute associated derivatives:
 -  if (HreceiverPos) {
 -    *HreceiverPos = H_geo;
+-  }
+-
+-  if (HreceiverClockBias) {
+-    *HreceiverClockBias = I_1x1 * C_LIGHT;
+-  }
+-
+-  return Vector1(error);
 +  return evaluatePseudorangeResiduals(receiverPosition, receiverClockBias,
 +                                      measurements_, HreceiverPos,
 +                                      HreceiverClockBias);
@@ -83230,13 +83248,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    const Values& values) const {
 +  if (measurements_.empty()) {
 +    return std::make_shared<JacobianFactor>();
-   }
--
--  if (HreceiverClockBias) {
--    *HreceiverClockBias = I_1x1 * C_LIGHT;
--  }
--
--  return Vector1(error);
++  }
 +  return linearizePseudorange(keys_, measurements_, robust_,
 +                              values.at<Point3>(keys_[0]),
 +                              values.at<double>(keys_[1]));
@@ -83379,7 +83391,9 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    }
 +  return errors;
 +}
-+
+ 
+-  if (HreceiverClockBias) {
+-    *HreceiverClockBias = I_1x1 * C_LIGHT;
 +//***************************************************************************
 +double PseudorangeFactorArm::error(const Values& values) const {
 +  if (measurements_.empty()) return 0.0;
@@ -83389,9 +83403,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    return pseudorangeResidual(meas, antennaPos, clockBias);
 +  });
 +}
- 
--  if (HreceiverClockBias) {
--    *HreceiverClockBias = I_1x1 * C_LIGHT;
++
 +//***************************************************************************
 +GaussianFactor::shared_ptr PseudorangeFactorArm::linearize(
 +    const Values& values) const {
@@ -83409,6 +83421,278 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  }
  
  //***************************************************************************
+@@ -442,6 +605,184 @@ Vector1 DifferentialPseudorangeFactorArm
+ }
+ 
+ //***************************************************************************
++// SingleDifferencePseudorangeMeasurement
++//***************************************************************************
++SingleDifferencePseudorangeMeasurement::SingleDifferencePseudorangeMeasurement(
++    double prRov, double prBase, const Point3& satRov, const Point3& satBase,
++    double sigma)
++    : pseudorange(prRov - prBase),
++      satRov(satRov),
++      satBase(satBase),
++      sigma(sigma) {
++  if (!std::isfinite(sigma) || sigma < 0.0) {
++    throw std::invalid_argument(
++        "Single-difference sigma must be finite and nonnegative");
++  }
++}
++
++void SingleDifferencePseudorangeMeasurement::print(const std::string& s) const {
++  std::cout << s << "SingleDifferencePseudorangeMeasurement(" << pseudorange
++            << " m, sigma=" << sigma << " m)\n";
++}
++
++bool SingleDifferencePseudorangeMeasurement::equals(
++    const SingleDifferencePseudorangeMeasurement& other, double tol) const {
++  return traits<double>::Equals(pseudorange, other.pseudorange, tol) &&
++         traits<Point3>::Equals(satRov, other.satRov, tol) &&
++         traits<Point3>::Equals(satBase, other.satBase, tol) &&
++         traits<double>::Equals(sigma, other.sigma, tol);
++}
++
++//***************************************************************************
++// DoubleDifferencePseudoranges
++//***************************************************************************
++namespace gnss {
++
++DoubleDifferencePseudoranges::DoubleDifferencePseudoranges(
++    const Point3& basePos,
++    const SingleDifferencePseudorangeMeasurement& reference,
++    const std::vector<SingleDifferencePseudorangeMeasurement>& targets)
++    : basePos_(basePos) {
++  satellites_.reserve(1 + targets.size());
++  append(reference);
++  for (const auto& target : targets) append(target);
++}
++
++void DoubleDifferencePseudoranges::append(
++    const SingleDifferencePseudorangeMeasurement& measurement) {
++  const double sigma = measurement.sigma;
++  if (!std::isfinite(sigma) || sigma < 0 ||
++      (sigma == 0 && !satellites_.empty())) {
++    throw std::invalid_argument(
++        "DD sigmas must be finite and positive except for a fixed reference");
++  }
++  Point3 direction;
++  const double range = geodist(measurement.satBase, basePos_, direction);
++  satellites_.push_back(
++      {measurement.satRov, range, measurement.pseudorange, sigma});
++}
++
++SharedNoiseModel DoubleDifferencePseudoranges::makeNoiseModel(
++    const noiseModel::mEstimator::Base::shared_ptr& robust) const {
++  if (satellites_.empty()) {
++    throw std::logic_error("Missing DD reference satellite");
++  }
++  const auto n = static_cast<Eigen::Index>(satellites_.size() - 1);
++  Vector sigmas(n);
++  for (Eigen::Index i = 0; i < n; ++i) sigmas(i) = satellites_[i + 1].sigma;
++  const double refSigma = satellites_.front().sigma;
++  SharedNoiseModel model;
++  if (refSigma == 0.0 || n == 0) {
++    model = noiseModel::Diagonal::Sigmas(sigmas, false);
++  } else {
++    // Condition on subsequent rows to form an upper triangular whitener.
++    // Given rows j > i, the common reference error has variance v and mean
++    // v * sum(residual_j / sigma_j^2). Whiten the innovation in row i,
++    // then update v. This avoids forming and inverting a dense covariance.
++    Matrix R = Matrix::Zero(n, n);
++    double sharedSigma = refSigma;
++    for (Eigen::Index i = n - 1; i >= 0; --i) {
++      R(i, i) = 1.0 / std::hypot(sharedSigma, sigmas(i));
++      for (Eigen::Index j = i + 1; j < n; ++j) {
++        const double ratio = sharedSigma / sigmas(j);
++        R(i, j) = -R(i, i) * ratio * ratio;
++      }
++      sharedSigma = (sharedSigma * R(i, i)) * sigmas(i);
++    }
++    model = noiseModel::Gaussian::SqrtInformation(R, false);
++  }
++  return robust ? noiseModel::Robust::Create(robust, model) : model;
++}
++
++void DoubleDifferencePseudoranges::add(
++    const SingleDifferencePseudorangeMeasurement& target,
++    SharedNoiseModel& model) {
++  if (satellites_.empty()) {
++    throw std::logic_error("A DD target requires a reference satellite");
++  }
++  noiseModel::mEstimator::Base::shared_ptr robust;
++  const bool extendScalar =
++      satellites_.size() == 2 && satellites_.front().sigma == 0.0;
++  double sigma = 1.0;
++  if (extendScalar) {
++    // A scalar constructor stores its original 1-D noise model verbatim.
++    extractScalarNoiseModel(model, sigma, robust);
++    if (!(sigma > 0.0) || !std::isfinite(sigma)) {
++      throw std::invalid_argument("Cannot extend a constrained DD observation");
++    }
++  } else if (const auto wrapper =
++                 std::dynamic_pointer_cast<noiseModel::Robust>(model)) {
++    robust = wrapper->robust();
++  }
++  append(target);
++  if (extendScalar) satellites_[1].sigma = sigma;
++  model = makeNoiseModel(robust);
++}
++
++Vector DoubleDifferencePseudoranges::evaluate(const Point3& antenna,
++                                              OptionalMatrixType H,
++                                              const Matrix36* Hpose) const {
++  const auto n = static_cast<Eigen::Index>(satellites_.size()) - 1;
++  if (n < 0) throw std::logic_error("Missing DD reference satellite");
++  Vector errors(n);
++  if (H) H->resize(n, Hpose ? 6 : 3);
++  if (n == 0) return errors;
++
++  Point3 direction;
++  Matrix13 Href, Htarget;
++  const auto& ref = satellites_.front();
++  const double refRange =
++      geodist(ref.satRov, antenna, direction, H ? &Href : nullptr) -
++      ref.baseRange;
++  for (Eigen::Index i = 0; i < n; ++i) {
++    const auto& target = satellites_[i + 1];
++    const double targetRange =
++        geodist(target.satRov, antenna, direction, H ? &Htarget : nullptr) -
++        target.baseRange;
++    errors(i) =
++        (refRange - targetRange) - (ref.pseudorange - target.pseudorange);
++    if (H) {
++      if (Hpose) {
++        H->row(i) = (Href - Htarget) * (*Hpose);
++      } else {
++        H->row(i) = Href - Htarget;
++      }
++    }
++  }
++  return errors;
++}
++
++bool DoubleDifferencePseudoranges::equals(
++    const DoubleDifferencePseudoranges& other, double tol) const {
++  if (!traits<Point3>::Equals(basePos_, other.basePos_, tol) ||
++      satellites_.size() != other.satellites_.size()) {
++    return false;
++  }
++  for (size_t i = 0; i < satellites_.size(); ++i) {
++    const auto& a = satellites_[i];
++    const auto& b = other.satellites_[i];
++    if (!traits<Point3>::Equals(a.satRov, b.satRov, tol) ||
++        !traits<double>::Equals(a.baseRange, b.baseRange, tol) ||
++        !traits<double>::Equals(a.pseudorange, b.pseudorange, tol) ||
++        (i == 0 && !traits<double>::Equals(a.sigma, b.sigma, tol))) {
++      return false;
++    }
++  }
++  return true;
++}
++
++}  // namespace gnss
++
++//***************************************************************************
++DoubleDifferencePseudorangeFactor::DoubleDifferencePseudorangeFactor(
++    Key positionKey, const Point3& basePos,
++    const SingleDifferencePseudorangeMeasurement& reference,
++    const std::vector<SingleDifferencePseudorangeMeasurement>& targets,
++    const noiseModel::mEstimator::Base::shared_ptr& robust)
++    : Base(nullptr, positionKey), dd_(basePos, reference, targets) {
++  noiseModel_ = dd_.makeNoiseModel(robust);
++}
++
+ DoubleDifferencePseudorangeFactor::DoubleDifferencePseudorangeFactor(
+     const Key positionKey, const double prRovRef, const double prBaseRef,
+     const double prRovTarget, const double prBaseTarget,
+@@ -449,8 +790,8 @@ DoubleDifferencePseudorangeFactor::Doubl
+     const Point3& satRefBase, const Point3& satTargetBase,
+     const Point3& basePos, const SharedNoiseModel& model)
+     : Base(model, positionKey),
+-      dd_{prRovRef, prBaseRef, prRovTarget, prBaseTarget,
+-          satRefRov, satTargetRov, satRefBase, satTargetBase, basePos} {}
++      dd_(basePos, {prRovRef, prBaseRef, satRefRov, satRefBase, 0.0},
++          {{prRovTarget, prBaseTarget, satTargetRov, satTargetBase}}) {}
+ 
+ //***************************************************************************
+ void DoubleDifferencePseudorangeFactor::print(
+@@ -470,15 +811,31 @@ bool DoubleDifferencePseudorangeFactor::
+ //***************************************************************************
+ Vector DoubleDifferencePseudorangeFactor::evaluateError(
+     const Point3& pos, OptionalMatrixType H) const {
+-  Matrix13 H_pos;
+-  const double ddModel = dd_.model(pos, H ? &H_pos : nullptr);
+-  const double error = ddModel - dd_.observed();
+-  if (H) *H = H_pos;
+-  return Vector1(error);
++  return dd_.evaluate(pos, H);
+ }
+ 
+ //***************************************************************************
+ DoubleDifferencePseudorangeFactorArm::DoubleDifferencePseudorangeFactorArm(
++    Key poseKey, const Point3& basePos, const Point3& leverArm,
++    const SingleDifferencePseudorangeMeasurement& reference,
++    const std::vector<SingleDifferencePseudorangeMeasurement>& targets,
++    const noiseModel::mEstimator::Base::shared_ptr& robust)
++    : Base(nullptr, poseKey), dd_(basePos, reference, targets), arm_(leverArm) {
++  noiseModel_ = dd_.makeNoiseModel(robust);
++}
++
++DoubleDifferencePseudorangeFactorArm::DoubleDifferencePseudorangeFactorArm(
++    Key poseKey, const Point3& basePos, const Point3& leverArm,
++    const Pose3& ecef_T_nav,
++    const SingleDifferencePseudorangeMeasurement& reference,
++    const std::vector<SingleDifferencePseudorangeMeasurement>& targets,
++    const noiseModel::mEstimator::Base::shared_ptr& robust)
++    : DoubleDifferencePseudorangeFactorArm(poseKey, basePos, leverArm,
++                                           reference, targets, robust) {
++  arm_.ecef_T_nav = ecef_T_nav;
++}
++
++DoubleDifferencePseudorangeFactorArm::DoubleDifferencePseudorangeFactorArm(
+     const Key poseKey, const double prRovRef, const double prBaseRef,
+     const double prRovTarget, const double prBaseTarget,
+     const Point3& satRefRov, const Point3& satTargetRov,
+@@ -486,8 +843,8 @@ DoubleDifferencePseudorangeFactorArm::Do
+     const Point3& basePos, const Point3& leverArm,
+     const SharedNoiseModel& model)
+     : Base(model, poseKey),
+-      dd_{prRovRef, prBaseRef, prRovTarget, prBaseTarget,
+-          satRefRov, satTargetRov, satRefBase, satTargetBase, basePos},
++      dd_(basePos, {prRovRef, prBaseRef, satRefRov, satRefBase, 0.0},
++          {{prRovTarget, prBaseTarget, satTargetRov, satTargetBase}}),
+       arm_(leverArm) {}
+ 
+ //***************************************************************************
+@@ -499,8 +856,8 @@ DoubleDifferencePseudorangeFactorArm::Do
+     const Point3& basePos, const Point3& leverArm, const Pose3& ecef_T_nav,
+     const SharedNoiseModel& model)
+     : Base(model, poseKey),
+-      dd_{prRovRef, prBaseRef, prRovTarget, prBaseTarget,
+-          satRefRov, satTargetRov, satRefBase, satTargetBase, basePos},
++      dd_(basePos, {prRovRef, prBaseRef, satRefRov, satRefBase, 0.0},
++          {{prRovTarget, prBaseTarget, satTargetRov, satTargetBase}}),
+       arm_(leverArm, ecef_T_nav) {}
+ 
+ //***************************************************************************
+@@ -526,13 +883,9 @@ Vector DoubleDifferencePseudorangeFactor
+   const Point3 antennaPos =
+       arm_.antennaPosition(pose, H_pose ? &frame : nullptr);
+ 
+-  Matrix13 H_antenna;
+-  const double ddModel =
+-      dd_.model(antennaPos, H_pose ? &H_antenna : nullptr);
+-  const double error = ddModel - dd_.observed();
+-
+-  if (H_pose) *H_pose = arm_.antennaPoseJacobian(H_antenna, frame);
+-  return Vector1(error);
++  if (!H_pose) return dd_.evaluate(antennaPos, nullptr);
++  const Matrix36 Hpose = arm_.antennaPoseJacobian(frame);
++  return dd_.evaluate(antennaPos, H_pose, &Hpose);
+ }
+ 
+ }  // namespace gtsam
 --- gtsam-4.3.0.orig/gtsam/navigation/PseudorangeFactor.h
 +++ gtsam-4.3.0/gtsam/navigation/PseudorangeFactor.h
 @@ -20,12 +20,14 @@
@@ -83672,14 +83956,14 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  PseudorangeFactorArm() = default;
 +
 +  ~PseudorangeFactorArm() override = default;
-+
+ 
+-  virtual ~PseudorangeFactorArm() = default;
 +  /// Construct a batched PseudorangeFactorArm from measurements (ECEF pose).
 +  PseudorangeFactorArm(
 +      Key poseKey, Key receiverClockBiasKey, const Point3& leverArm,
 +      std::vector<PseudorangeMeasurement> measurements = {},
 +      const noiseModel::mEstimator::Base::shared_ptr& robust = nullptr);
- 
--  virtual ~PseudorangeFactorArm() = default;
++
 +  /// Construct a batched PseudorangeFactorArm from measurements (nav pose).
 +  PseudorangeFactorArm(
 +      Key poseKey, Key receiverClockBiasKey, const Point3& leverArm,
@@ -83802,6 +84086,238 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    }
  #endif
  };
+@@ -617,13 +705,128 @@ struct traits<DifferentialPseudorangeFac
+     : public Testable<DifferentialPseudorangeFactorArm> {};
+ 
+ /**
+- * Double-difference pseudorange factor.
++ * Rover and base observations of one satellite at their respective epochs.
++ * The standard deviation describes the rover-minus-base difference in meters.
++ * A zero sigma is allowed only for a reference with independent DD weights.
++ */
++struct GTSAM_EXPORT SingleDifferencePseudorangeMeasurement {
++  double pseudorange = 0.0;  ///< Rover minus base pseudorange [m].
++  Point3 satRov{0, 0, 0};    ///< Satellite ECEF at rover time [m].
++  Point3 satBase{0, 0, 0};   ///< Satellite ECEF at base time [m].
++  double sigma = 1.0;        ///< Single-difference standard deviation [m].
++
++  /// Default constructor for serialization.
++  SingleDifferencePseudorangeMeasurement() = default;
++
++  /// Form one single difference from two raw pseudoranges in meters.
++  SingleDifferencePseudorangeMeasurement(double prRov, double prBase,
++                                         const Point3& satRov,
++                                         const Point3& satBase,
++                                         double sigma = 1.0);
++
++  /// Print the measurement.
++  void print(const std::string& s = "") const;
++
++  /// Compare the measurement, geometry and uncertainty.
++  bool equals(const SingleDifferencePseudorangeMeasurement& other,
++              double tol = 1e-9) const;
++
++ private:
++#if GTSAM_ENABLE_BOOST_SERIALIZATION
++  friend class boost::serialization::access;
++  template <class ARCHIVE>
++  void serialize(ARCHIVE& ar, const unsigned int /*version*/) {
++    ar& BOOST_SERIALIZATION_NVP(pseudorange);
++    ar& BOOST_SERIALIZATION_NVP(satRov);
++    ar& BOOST_SERIALIZATION_NVP(satBase);
++    ar& BOOST_SERIALIZATION_NVP(sigma);
++  }
++#endif
++};
++
++template <>
++struct traits<SingleDifferencePseudorangeMeasurement>
++    : public Testable<SingleDifferencePseudorangeMeasurement> {};
++
++namespace gnss {
++
++/// Shared epoch geometry for the position and lever-arm DD factors.
++class GTSAM_EXPORT DoubleDifferencePseudoranges {
++ public:
++  /// Default constructor for serialization.
++  DoubleDifferencePseudoranges() = default;
++
++  /// Cache the fixed base-station ranges, with the reference first.
++  DoubleDifferencePseudoranges(
++      const Point3& basePos,
++      const SingleDifferencePseudorangeMeasurement& reference,
++      const std::vector<SingleDifferencePseudorangeMeasurement>& targets);
++
++  /// Append a target and extend the current noise model.
++  void add(const SingleDifferencePseudorangeMeasurement& target,
++           SharedNoiseModel& model);
++
++  /// Compute the residuals and optional antenna or pose derivatives.
++  Vector evaluate(const Point3& antenna, OptionalMatrixType H,
++                  const Matrix36* Hpose = nullptr) const;
++
++  /// Construct the DD noise model from the single-difference variances.
++  SharedNoiseModel makeNoiseModel(
++      const noiseModel::mEstimator::Base::shared_ptr& robust) const;
++
++  /// Compare cached geometry and observations.
++  bool equals(const DoubleDifferencePseudoranges& other, double tol) const;
++
++ private:
++  struct Satellite {
++    Point3 satRov;
++    double baseRange;
++    double pseudorange;
++    double sigma;
++
++#if GTSAM_ENABLE_BOOST_SERIALIZATION
++    template <class ARCHIVE>
++    void serialize(ARCHIVE& ar, const unsigned int /*version*/) {
++      ar& BOOST_SERIALIZATION_NVP(satRov);
++      ar& BOOST_SERIALIZATION_NVP(baseRange);
++      ar& BOOST_SERIALIZATION_NVP(pseudorange);
++      ar& BOOST_SERIALIZATION_NVP(sigma);
++    }
++#endif
++  };
++  Point3 basePos_{0, 0, 0};
++  std::vector<Satellite> satellites_;
++
++  /// Compute the constant part of a satellite observation once.
++  void append(const SingleDifferencePseudorangeMeasurement& measurement);
++
++#if GTSAM_ENABLE_BOOST_SERIALIZATION
++  friend class boost::serialization::access;
++  template <class ARCHIVE>
++  void serialize(ARCHIVE& ar, const unsigned int /*version*/) {
++    ar& BOOST_SERIALIZATION_NVP(basePos_);
++    ar& BOOST_SERIALIZATION_NVP(satellites_);
++  }
++#endif
++};
++
++}  // namespace gnss
++
++/**
++ * Double-difference pseudorange factor for one reference and multiple targets.
++ *
++ * Group observations by epoch, constellation and frequency. For independent
++ * single differences, the DD covariance is diag(target variances) plus the
++ * reference variance in every entry. To reproduce independent scalar factors,
++ * use zero reference sigma and supply each DD sigma on its target.
++ *
++ * For robust estimation with nonzero reference sigma, prefer
++ * ReweightScheme::Block because whitening mixes residuals across targets.
++ * Use ReweightScheme::Scalar only with zero reference sigma, when each
++ * whitened residual corresponds to a single target.
+  *
+- * Convenience factor that takes four raw (undifferenced) pseudorange
+- * observations -- rover and base for both reference and target satellites --
+- * along with satellite positions at rover and base observation times, and the
+- * base station position.  The factor forms the double-difference internally
+- * and computes geometric distances with Sagnac correction.
++ * Each row uses the same sign and observation times as the scalar constructor.
++ * The factor computes geometric distances with Sagnac correction.
+  *
+  * Satellite positions differ between rover and base times because satellites
+  * move ~3 km/s. Using the same positions for both causes ~100m DD errors
+@@ -649,7 +852,7 @@ class GTSAM_EXPORT DoubleDifferencePseud
+  private:
+   typedef NoiseModelFactorN<Point3> Base;
+ 
+-  gnss::DoubleDifferenceData dd_;  ///< Shared DD observation/geometry data.
++  gnss::DoubleDifferencePseudoranges dd_;
+ 
+  public:
+   // Expose the convenience evaluateError overloads from NoiseModelFactorN
+@@ -662,6 +865,18 @@ class GTSAM_EXPORT DoubleDifferencePseud
+ 
+   virtual ~DoubleDifferencePseudorangeFactor() = default;
+ 
++  /// Construct a batch sharing the same reference satellite.
++  DoubleDifferencePseudorangeFactor(
++      Key positionKey, const Point3& basePos,
++      const SingleDifferencePseudorangeMeasurement& reference,
++      const std::vector<SingleDifferencePseudorangeMeasurement>& targets = {},
++      const noiseModel::mEstimator::Base::shared_ptr& robust = nullptr);
++
++  /// Append one target before inserting this factor into the graph.
++  void add(const SingleDifferencePseudorangeMeasurement& target) {
++    dd_.add(target, noiseModel_);
++  }
++
+   /**
+    * @param positionKey   Rover Point3 ECEF position.
+    * @param prRovRef      Rover pseudorange for ref satellite [m].
+@@ -704,15 +919,7 @@ class GTSAM_EXPORT DoubleDifferencePseud
+   template <class ARCHIVE>
+   void serialize(ARCHIVE& ar, const unsigned int /*version*/) {
+     ar& BOOST_SERIALIZATION_BASE_OBJECT_NVP(Base);
+-    ar& boost::serialization::make_nvp("prRovRef_", dd_.rovRef);
+-    ar& boost::serialization::make_nvp("prBaseRef_", dd_.baseRef);
+-    ar& boost::serialization::make_nvp("prRovTarget_", dd_.rovTarget);
+-    ar& boost::serialization::make_nvp("prBaseTarget_", dd_.baseTarget);
+-    ar& boost::serialization::make_nvp("satRefRov_", dd_.satRefRov);
+-    ar& boost::serialization::make_nvp("satTargetRov_", dd_.satTargetRov);
+-    ar& boost::serialization::make_nvp("satRefBase_", dd_.satRefBase);
+-    ar& boost::serialization::make_nvp("satTargetBase_", dd_.satTargetBase);
+-    ar& boost::serialization::make_nvp("basePos_", dd_.basePos);
++    ar& BOOST_SERIALIZATION_NVP(dd_);
+   }
+ #endif
+ };
+@@ -734,7 +941,7 @@ class GTSAM_EXPORT DoubleDifferencePseud
+  private:
+   typedef NoiseModelFactorN<Pose3> Base;
+ 
+-  gnss::DoubleDifferenceData dd_;
++  gnss::DoubleDifferencePseudoranges dd_;
+   gnss::LeverArm arm_;
+ 
+  public:
+@@ -748,6 +955,25 @@ class GTSAM_EXPORT DoubleDifferencePseud
+ 
+   virtual ~DoubleDifferencePseudorangeFactorArm() = default;
+ 
++  /// Construct a batch sharing the same reference satellite.
++  DoubleDifferencePseudorangeFactorArm(
++      Key poseKey, const Point3& basePos, const Point3& leverArm,
++      const SingleDifferencePseudorangeMeasurement& reference,
++      const std::vector<SingleDifferencePseudorangeMeasurement>& targets = {},
++      const noiseModel::mEstimator::Base::shared_ptr& robust = nullptr);
++
++  /// Construct a batch sharing the same reference satellite in a local frame.
++  DoubleDifferencePseudorangeFactorArm(
++      Key poseKey, const Point3& basePos, const Point3& leverArm, const Pose3& ecef_T_nav,
++      const SingleDifferencePseudorangeMeasurement& reference,
++      const std::vector<SingleDifferencePseudorangeMeasurement>& targets = {},
++      const noiseModel::mEstimator::Base::shared_ptr& robust = nullptr);
++
++  /// Append one target before inserting this factor into the graph.
++  void add(const SingleDifferencePseudorangeMeasurement& target) {
++    dd_.add(target, noiseModel_);
++  }
++
+   DoubleDifferencePseudorangeFactorArm(
+       Key poseKey,
+       double prRovRef, double prBaseRef,
+@@ -790,15 +1016,7 @@ class GTSAM_EXPORT DoubleDifferencePseud
+   template <class ARCHIVE>
+   void serialize(ARCHIVE& ar, const unsigned int /*version*/) {
+     ar& BOOST_SERIALIZATION_BASE_OBJECT_NVP(Base);
+-    ar& boost::serialization::make_nvp("prRovRef_", dd_.rovRef);
+-    ar& boost::serialization::make_nvp("prBaseRef_", dd_.baseRef);
+-    ar& boost::serialization::make_nvp("prRovTarget_", dd_.rovTarget);
+-    ar& boost::serialization::make_nvp("prBaseTarget_", dd_.baseTarget);
+-    ar& boost::serialization::make_nvp("satRefRov_", dd_.satRefRov);
+-    ar& boost::serialization::make_nvp("satTargetRov_", dd_.satTargetRov);
+-    ar& boost::serialization::make_nvp("satRefBase_", dd_.satRefBase);
+-    ar& boost::serialization::make_nvp("satTargetBase_", dd_.satTargetBase);
+-    ar& boost::serialization::make_nvp("basePos_", dd_.basePos);
++    ar& BOOST_SERIALIZATION_NVP(dd_);
+     ar& boost::serialization::make_nvp("bL_", arm_.b);
+     ar& boost::serialization::make_nvp("ecef_T_nav_", arm_.ecef_T_nav);
+   }
 --- gtsam-4.3.0.orig/gtsam/navigation/ScenarioRunner.cpp
 +++ gtsam-4.3.0/gtsam/navigation/ScenarioRunner.cpp
 @@ -25,9 +25,6 @@ using namespace std;
@@ -85807,7 +86323,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}  // namespace gtsam
 --- /dev/null
 +++ gtsam-4.3.0/gtsam/navigation/navigation_gnss.i
-@@ -0,0 +1,691 @@
+@@ -0,0 +1,726 @@
 +//*************************************************************************
 +// navigation_gnss: GNSS factors and ambiguity resolution, kept separate from
 +// navigation.i to reduce wrapper compile time and build memory.
@@ -86092,7 +86608,26 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  void serialize() const;
 +};
 +
++class SingleDifferencePseudorangeMeasurement {
++  SingleDifferencePseudorangeMeasurement();
++  SingleDifferencePseudorangeMeasurement(
++      double prRov, double prBase, const gtsam::Point3& satRov,
++      const gtsam::Point3& satBase, double sigma = 1.0);
++  void print(string s = "") const;
++  bool equals(const gtsam::SingleDifferencePseudorangeMeasurement& other,
++              double tol = 1e-9) const;
++  void serialize() const;
++};
++
 +virtual class DoubleDifferencePseudorangeFactor : gtsam::NoiseModelFactor {
++  DoubleDifferencePseudorangeFactor(
++      gtsam::Key positionKey, const gtsam::Point3& basePos,
++      const gtsam::SingleDifferencePseudorangeMeasurement& reference,
++      std::vector<gtsam::SingleDifferencePseudorangeMeasurement> targets =
++          std::vector<gtsam::SingleDifferencePseudorangeMeasurement>(),
++      const gtsam::noiseModel::mEstimator::Base* robust = nullptr);
++
++  void add(const gtsam::SingleDifferencePseudorangeMeasurement& target);
 +  DoubleDifferencePseudorangeFactor(gtsam::Key positionKey,
 +                      double prRovRef, double prBaseRef,
 +                      double prRovTarget, double prBaseTarget,
@@ -86105,6 +86640,22 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +};
 +
 +virtual class DoubleDifferencePseudorangeFactorArm : gtsam::NoiseModelFactor {
++  DoubleDifferencePseudorangeFactorArm(
++      gtsam::Key poseKey, const gtsam::Point3& basePos, const gtsam::Point3& leverArm,
++      const gtsam::SingleDifferencePseudorangeMeasurement& reference,
++      std::vector<gtsam::SingleDifferencePseudorangeMeasurement> targets =
++          std::vector<gtsam::SingleDifferencePseudorangeMeasurement>(),
++      const gtsam::noiseModel::mEstimator::Base* robust = nullptr);
++
++  DoubleDifferencePseudorangeFactorArm(
++      gtsam::Key poseKey, const gtsam::Point3& basePos,
++      const gtsam::Point3& leverArm, const gtsam::Pose3& ecef_T_nav,
++      const gtsam::SingleDifferencePseudorangeMeasurement& reference,
++      std::vector<gtsam::SingleDifferencePseudorangeMeasurement> targets =
++          std::vector<gtsam::SingleDifferencePseudorangeMeasurement>(),
++      const gtsam::noiseModel::mEstimator::Base* robust = nullptr);
++
++  void add(const gtsam::SingleDifferencePseudorangeMeasurement& target);
 +  DoubleDifferencePseudorangeFactorArm(gtsam::Key poseKey,
 +                         double prRovRef, double prBaseRef,
 +                         double prRovTarget, double prBaseTarget,
@@ -88940,7 +89491,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}
 --- gtsam-4.3.0.orig/gtsam/navigation/tests/testPseudorangeFactor.cpp
 +++ gtsam-4.3.0/gtsam/navigation/tests/testPseudorangeFactor.cpp
-@@ -7,8 +7,12 @@
+@@ -7,11 +7,16 @@
  
  #include <CppUnitLite/TestHarness.h>
  #include <gtsam/base/Testable.h>
@@ -88953,7 +89504,11 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  #include <gtsam/nonlinear/factorTesting.h>
  
  #include <cmath>
-@@ -24,7 +28,7 @@ TEST(TestPseudorangeFactor, Constructor)
++#include <limits>
+ 
+ using namespace gtsam;
+ using namespace gtsam::gnss_test;
+@@ -24,7 +29,7 @@ TEST(TestPseudorangeFactor, Constructor)
  
    Matrix Hpos, Hbias;
    const double error =
@@ -88962,7 +89517,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    EXPECT_DOUBLES_EQUAL(0.0, error, 1e-9);
  
    // Derivatives are technically undefined if the receiver and satellite
-@@ -52,10 +56,19 @@ TEST(TestPseudorangeFactor, Jacobians1)
+@@ -52,10 +57,19 @@ TEST(TestPseudorangeFactor, Jacobians1)
    const double error = factor.evaluateError(Vector3::Zero(), 0.0)[0];
    EXPECT_DOUBLES_EQUAL(-1.0, error, 1e-6);
  
@@ -88986,7 +89541,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  }
  
  // *************************************************************************
-@@ -65,10 +78,20 @@ TEST(TestPseudorangeFactor, Jacobians2)
+@@ -65,10 +79,20 @@ TEST(TestPseudorangeFactor, Jacobians2)
        Key(0), Key(1), sample::kPseudorange, sample::kSatPos,
        sample::kSatClkBias);
  
@@ -89011,7 +89566,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  }
  
  // *************************************************************************
-@@ -247,7 +270,7 @@ TEST(TestPseudorangeFactorArm, Construct
+@@ -247,7 +271,7 @@ TEST(TestPseudorangeFactorArm, Construct
  
    Matrix Hpose, Hbias;
    const double error =
@@ -89020,7 +89575,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
    // With identity pose and zero satellite position, the antenna is at the
    // lever arm position, so range = ||leverArm|| = sqrt(0.01+0.04+0.09)
-@@ -264,11 +287,19 @@ TEST(TestPseudorangeFactorArm, Jacobians
+@@ -264,11 +288,19 @@ TEST(TestPseudorangeFactorArm, Jacobians
    const auto factor = PseudorangeFactorArm(
        Key(0), Key(1), 4.0, Vector3(0.0, 0.0, 3.0), leverArm, 0.0);
  
@@ -89045,7 +89600,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  }
  
  // *************************************************************************
-@@ -278,11 +309,21 @@ TEST(TestPseudorangeFactorArm, Jacobians
+@@ -278,11 +310,21 @@ TEST(TestPseudorangeFactorArm, Jacobians
        Key(0), Key(1), sample::kPseudorange, sample::kSatPos, leverArm,
        sample::kSatClkBias);
  
@@ -89072,7 +89627,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  }
  
  // *************************************************************************
-@@ -515,11 +556,19 @@ TEST(TestPseudorangeFactorArm, EcefTnavI
+@@ -515,11 +557,19 @@ TEST(TestPseudorangeFactorArm, EcefTnavI
        Key(0), Key(1), 4.0, Vector3(0.0, 0.0, 3.0), leverArm,
        Pose3::Identity(), 0.0);
  
@@ -89097,7 +89652,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  }
  
  // *************************************************************************
-@@ -530,11 +579,21 @@ TEST(TestPseudorangeFactorArm, EcefTnavE
+@@ -530,11 +580,21 @@ TEST(TestPseudorangeFactorArm, EcefTnavE
        Key(0), Key(1), sample::kPseudorange, sample::kSatPos, leverArm,
        ecef_T_nav, sample::kSatClkBias);
  
@@ -89124,10 +89679,156 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  }
  
  // *************************************************************************
-@@ -796,6 +855,223 @@ TEST(TestDoubleDifferencePseudorangeFact
+@@ -796,6 +856,369 @@ TEST(TestDoubleDifferencePseudorangeFact
    CHECK(f2.equals(f2));
  }
  
++/* ************************************************************************* */
++namespace batched_dd {
++
++using Measurement = SingleDifferencePseudorangeMeasurement;
++
++struct Observations {
++  Measurement reference{100, 99, dd::kSatRefRov, dd::kSatRefBase, 0.5};
++  Measurement first{80, 79, dd::kSatTargetRov, dd::kSatTargetBase, 1.0};
++  Measurement second{40, 30, Point3(2e7, 1e7, 1e7),
++                     Point3(2e7, 1e7, 1e7 + 50), 2.0};
++};
++
++// Compare the full correlated cost and normal equations to a dense reference.
++TEST(DoubleDifferencePseudorangeFactor, SharedReference) {
++  const auto [reference, first, second] = Observations{};
++  const DoubleDifferencePseudorangeFactor factor(0, dd::kBasePos, reference,
++                                                 {first, second});
++  DoubleDifferencePseudorangeFactor incremental(0, dd::kBasePos, reference);
++  CHECK(incremental.dim() == 0);
++  Matrix empty;
++  CHECK(incremental.evaluateError(dd::kTruePos, empty).size() == 0);
++  CHECK(empty.rows() == 0 && empty.cols() == 3);
++  incremental.add(first);
++  incremental.add(second);
++  CHECK(factor.equals(incremental));
++  CHECK(factor.size() == 1 && factor.dim() == 2);
++
++  Values values;
++  values.insert(0, dd::kTruePos);
++  Matrix H;
++  const Vector residual = factor.evaluateError(dd::kTruePos, H);
++  const Matrix2 covariance{{1.25, 0.25}, {0.25, 4.25}};
++  const Matrix2 precision = covariance.inverse();
++  EXPECT_DOUBLES_EQUAL(0.5 * residual.dot(precision * residual),
++                       factor.error(values), 1e-9);
++  const auto [A, b] = factor.linearize(values)->jacobian();
++  EXPECT(assert_equal(Matrix(H.transpose() * precision * H),
++                      Matrix(A.transpose() * A), 1e-10));
++  EXPECT(assert_equal(Vector(-H.transpose() * precision * residual),
++                      Vector(A.transpose() * b), 1e-10));
++  EXPECT_CORRECT_FACTOR_JACOBIANS(factor, values, 1e-3, 1e-5);
++}
++
++// Opposite residuals cancel the common noise even with a very weak reference.
++TEST(DoubleDifferencePseudorangeFactor, WeakReference) {
++  const Point3 satellite(0, 0, 10), origin(0, 0, 0);
++  const Measurement ref(0, 0, satellite, satellite, 1e9);
++  const DoubleDifferencePseudorangeFactor factor(
++      0, origin, ref,
++      {{1, 0, satellite, satellite}, {-1, 0, satellite, satellite}});
++  Values values;
++  values.insert(0, origin);
++  EXPECT_DOUBLES_EQUAL(1.0, factor.error(values), 1e-12);
++}
++
++// Independent weights reproduce two separate scalar factors, including IRLS.
++TEST(DoubleDifferencePseudorangeFactor, IndependentTargets) {
++  auto [fixed, first, second] = Observations{};
++  fixed.sigma = 0.0;
++  const auto huber = noiseModel::mEstimator::Huber::Create(
++      1.345, noiseModel::mEstimator::Base::Scalar);
++  const DoubleDifferencePseudorangeFactor batch(0, dd::kBasePos, fixed,
++                                                {first, second}, huber);
++  Values values;
++  values.insert(0, dd::kTruePos);
++  const auto [A, b] = batch.linearize(values)->jacobian();
++  const Vector errors = batch.evaluateError(dd::kTruePos);
++  double cost = 0;
++  int i = 0;
++  for (const auto& target : {first, second}) {
++    const auto noise = noiseModel::Robust::Create(
++        huber, noiseModel::Isotropic::Sigma(1, target.sigma));
++    const DoubleDifferencePseudorangeFactor scalar(
++        0, 100, 99, target.pseudorange, 0, fixed.satRov, target.satRov,
++        fixed.satBase, target.satBase, dd::kBasePos, noise);
++    const auto [Ai, bi] = scalar.linearize(values)->jacobian();
++    EXPECT_DOUBLES_EQUAL(scalar.evaluateError(dd::kTruePos)(0), errors(i),
++                         1e-10);
++    EXPECT(assert_equal(Ai, Matrix(A.row(i)), 1e-10));
++    EXPECT_DOUBLES_EQUAL(bi(0), b(i), 1e-10);
++    cost += scalar.error(values);
++    ++i;
++  }
++  EXPECT_DOUBLES_EQUAL(cost, batch.error(values), 1e-10);
++}
++
++// Check both pose frames with a nonzero arm and distinct satellite epochs.
++TEST(DoubleDifferencePseudorangeFactorArm, BatchedJacobians) {
++  const auto [reference, first, second] = Observations{};
++  const Point3 lever(0.1, 0.2, -0.5);
++  const Pose3 local(Rot3::RzRyRx(0.05, -0.03, 0.1), Point3(10, 20, 5));
++  const Pose3 nav = tokyo::ecefTnav();
++  const Pose3 body = nav.compose(local);
++  const DoubleDifferencePseudorangeFactorArm ecefFactor(
++      0, dd::kBasePos, lever, reference, {first, second});
++  DoubleDifferencePseudorangeFactorArm localFactor(1, dd::kBasePos, lever, nav,
++                                                   reference);
++  localFactor.add(first);
++  localFactor.add(second);
++  Values values;
++  values.insert(0, body);
++  values.insert(1, local);
++  CHECK(localFactor.dim() == 2 && localFactor.size() == 1);
++  EXPECT(assert_equal(ecefFactor.evaluateError(body),
++                      localFactor.evaluateError(local), 1e-8));
++  EXPECT_CORRECT_FACTOR_JACOBIANS(ecefFactor, values, 1e-3, 1e-5);
++  EXPECT_CORRECT_FACTOR_JACOBIANS(localFactor, values, 1e-3, 1e-5);
++}
++
++// A default-constructed batch has no reference for its noise model.
++TEST(DoubleDifferencePseudorangeFactor, MissingReference) {
++  const gnss::DoubleDifferencePseudoranges batch;
++  CHECK_EXCEPTION(batch.makeNoiseModel(nullptr), std::logic_error);
++}
++
++// Rejecting a target must leave the cached sigma and scalar model unchanged.
++TEST(DoubleDifferencePseudorangeFactor, RejectedScalarExtension) {
++  auto [reference, first, second] = Observations{};
++  reference.sigma = 0.0;
++  gnss::DoubleDifferencePseudoranges batch(dd::kBasePos, reference, {first});
++  const auto before = batch.makeNoiseModel(nullptr);
++  const auto scalar = noiseModel::Isotropic::Sigma(1, 3.0);
++  SharedNoiseModel model = scalar;
++  auto invalid = second;
++  invalid.sigma = 0.0;
++  CHECK_EXCEPTION(batch.add(invalid, model), std::invalid_argument);
++  CHECK(model == scalar);
++  CHECK(before->equals(*batch.makeNoiseModel(nullptr)));
++
++  batch.add(second, model);
++  EXPECT(assert_equal(Vector2(3.0, second.sigma), model->sigmas()));
++}
++
++// Only the reference can have zero variance.
++TEST(DoubleDifferencePseudorangeFactor, InvalidWeights) {
++  THROWS_EXCEPTION(Measurement(1, 2, dd::kSatRefRov, dd::kSatRefBase, -1));
++  auto [reference, first, invalid] = Observations{};
++  invalid.sigma = 0;
++  DoubleDifferencePseudorangeFactor factor(0, dd::kBasePos, reference, {first});
++  THROWS_EXCEPTION(factor.add(invalid));
++  CHECK(factor.dim() == 1);
++  invalid.sigma = std::numeric_limits<double>::quiet_NaN();
++  THROWS_EXCEPTION(factor.add(invalid));
++}
++
++}  // namespace batched_dd
 +/* ************************************************************************* */
 +namespace batched_pseudorange {
 +
@@ -89367,7 +90068,31 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  BOOST_CLASS_EXPORT_GUID(SharedNoiseModel, "gtsam_SharedNoiseModel")
  BOOST_CLASS_EXPORT_GUID(SharedDiagonal, "gtsam_SharedDiagonal")
  BOOST_CLASS_EXPORT_GUID(PreintegratedImuMeasurements,
-@@ -671,6 +674,97 @@ TEST(UndifferencedCarrierPhaseFactorArm,
+@@ -540,6 +543,23 @@ TEST(DifferentialPseudorangeFactorArm, S
+ }
+ 
+ /* ************************************************************************* */
++// Cached base geometry and correlated weights survive serialization.
++TEST(DoubleDifferencePseudorangeFactor, BatchedSerialization) {
++  const SingleDifferencePseudorangeMeasurement ref(kPr, kPr + 1, kSat1, kSat2);
++  const SingleDifferencePseudorangeMeasurement target(kPr, kPr + 2, kSat3, kSat4);
++  const DoubleDifferencePseudorangeFactor point(0, kBase, ref, {target, ref});
++  const DoubleDifferencePseudorangeFactorArm arm(0, kBase, kLever, Pose3(), ref,
++                                                {target, ref});
++  EXPECT(equalsObj(ref));
++  EXPECT(equalsObj(point));
++  EXPECT(equalsXML(point));
++  EXPECT(equalsBinary(point));
++  EXPECT(equalsObj(arm));
++  EXPECT(equalsXML(arm));
++  EXPECT(equalsBinary(arm));
++}
++
++/* ************************************************************************* */
+ TEST(DoubleDifferencePseudorangeFactor, Serialization) {
+   DoubleDifferencePseudorangeFactor f(0, kPr, kPr + 1, kPr + 2, kPr + 3, kSat1,
+                                       kSat2, kSat3, kSat4, kBase, kGnss);
+@@ -671,6 +691,97 @@ TEST(UndifferencedCarrierPhaseFactorArm,
  }
  
  /* ************************************************************************* */
@@ -148228,7 +148953,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}  // namespace gtsam
 --- /dev/null
 +++ gtsam-4.3.0/matlab/containers.i
-@@ -0,0 +1,19 @@
+@@ -0,0 +1,20 @@
 +// MATLAB container proxies. Python uses native lists through STL conversion.
 +namespace std {
 +#include <vector>
@@ -148243,6 +148968,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +typedef std::vector<gtsam::Vector> vectorVector;
 +typedef std::vector<gtsam::AugmentedLagrangianSolverState> vectorAugmentedLagrangianSolverState;
 +typedef std::vector<gtsam::PseudorangeMeasurement> vectorPseudorangeMeasurement;
++typedef std::vector<gtsam::SingleDifferencePseudorangeMeasurement> vectorSingleDifferencePseudorangeMeasurement;
 +typedef std::vector<gtsam::DopplerMeasurement> vectorDopplerMeasurement;
 +typedef std::vector<gtsam::SingleDifferenceDopplerMeasurement> vectorSingleDifferenceDopplerMeasurement;
 +typedef std::vector<gtsam::AmbiguityEdge> vectorAmbiguityEdge;
@@ -148398,7 +149124,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +end
 --- /dev/null
 +++ gtsam-4.3.0/matlab/gtsam_tests/testBatchedGnss.m
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,54 @@
 +% MATLAB measurement vectors can be passed to either form of each factor.
 +function testBatchedGnss
 +origin = zeros(3, 1);
@@ -148416,6 +149142,28 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +clear ranges
 +assert(isequal(rangeFactor.evaluateError(origin, 0), [1; -2]));
 +assert(isequal(rangeArm.evaluateError(gtsam.Pose3(), 0), [1; -2]));
++
++% Reference and targets share a base station but have distinct uncertainties.
++ref = gtsam.SingleDifferencePseudorangeMeasurement(10, 10, satellite, satellite, 0.5);
++targets = std.vectorSingleDifferencePseudorangeMeasurement;
++targets.push_back(gtsam.SingleDifferencePseudorangeMeasurement(11, 10, satellite, satellite));
++targets.push_back(gtsam.SingleDifferencePseudorangeMeasurement(8, 10, satellite, satellite, 2));
++assert(targets.at(0).equals(targets.at(0), 1e-9));
++dd = gtsam.DoubleDifferencePseudorangeFactor(key, origin, ref, targets);
++arm = gtsam.DoubleDifferencePseudorangeFactorArm(key, origin, origin, ref, targets, huber);
++local = gtsam.DoubleDifferencePseudorangeFactorArm(key, origin, origin, gtsam.Pose3(), ref);
++local.add(targets.at(0));
++local.add(targets.at(1));
++clear targets ref
++assert(dd.keys().front() == key && dd.dim() == 2 && dd.size() == 1);
++assert(isequal(dd.evaluateError(origin), [1; -2]));
++assert(isequal(arm.evaluateError(gtsam.Pose3()), [1; -2]));
++assert(isequal(local.evaluateError(gtsam.Pose3()), [1; -2]));
++values = gtsam.Values;
++values.insert(key, origin);
++residual = [1; -2];
++covariance = [1.25 0.25; 0.25 4.25];
++assert(abs(dd.error(values) - 0.5 * residual' * (covariance \ residual)) < 1e-12);
 +
 +rates = std.vectorDopplerMeasurement;
 +rates.push_back(gtsam.DopplerMeasurement(2, 0.5, satellite, origin, origin));
@@ -199048,7 +199796,17 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      "\n",
      "rtk = gnss.load_rtk()\n",
      "print(f\"{len(rtk.frames)} epochs;  reference satellite per system: {rtk.ref_of}\")\n",
-@@ -141,14 +127,7 @@
+@@ -134,34 +120,38 @@
+    "id": "cell-05",
+    "metadata": {},
+    "source": [
+-    "Build the graph incrementally. For each epoch we add, per double difference, a `DoubleDifferencePseudorangeFactor` and a `DoubleDifferenceCarrierPhaseFactor` (each forms the rover-base double difference internally). Only between-satellite differences are observable, so one reference ambiguity per constellation is unobservable -- we **gauge-pin** it with a prior. ISAM2 uses QR factorization for robust marginals."
++    "At each epoch, group pseudoranges by reference satellite and frequency. Each group shares a noisy reference, so its double differences are correlated. We give the factor an elevation-weighted standard deviation for each single difference. At zenith, two independent single differences give a double-difference standard deviation of 0.3 m.\n",
++    "\n",
++    "Each carrier-phase factor connects the rover position to two ambiguity keys. Only their difference is observable, so we pin one reference ambiguity per group."
+    ]
+   },
+   {
     "cell_type": "code",
     "execution_count": 3,
     "id": "cell-06",
@@ -199064,7 +199822,79 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
     "outputs": [
      {
       "name": "stdout",
-@@ -193,28 +172,21 @@
+      "output_type": "stream",
+      "text": [
+-      "float  2D=0.155  3D=0.262 m\n"
++      "ep  0  float  2D=0.061  3D=0.226 m\n",
++      "ep 10  float  2D=0.116  3D=0.116 m\n",
++      "ep 20  float  2D=0.156  3D=0.156 m\n",
++      "ep 30  float  2D=0.155  3D=0.159 m\n",
++      "ep 40  float  2D=0.165  3D=0.187 m\n",
++      "ep 50  float  2D=0.162  3D=0.212 m\n",
++      "ep 58  float  2D=0.166  3D=0.214 m\n"
+      ]
+     }
+    ],
+    "source": [
+-    "params = gtsam.ISAM2Params(); params.setFactorization('QR')\n",
++    "params = gtsam.ISAM2Params()\n",
++    "params.setFactorization('QR')\n",
+     "isam = gtsam.ISAM2(params)\n",
+-    "seen, pinned = set(), set()\n",
++    "seen = set()\n",
++    "SD = gtsam.SingleDifferencePseudorangeMeasurement\n",
++    "sigma = 0.3 / np.sqrt(2)  # single-difference standard deviation at zenith, in meters\n",
+     "\n",
+     "for ei, frame in enumerate(rtk.frames):\n",
+     "    graph, val = gtsam.NonlinearFactorGraph(), gtsam.Values()\n",
+@@ -169,23 +159,32 @@
+     "        val.insert(X, gtsam.Point3(*rtk.x0))\n",
+     "        graph.add(gtsam.PriorFactorPoint3(\n",
+     "            X, gtsam.Point3(*rtk.x0), gtsam.noiseModel.Isotropic.Sigma(3, 30.0)))\n",
++    "\n",
++    "    ranges = {}\n",
+     "    for o in gnss.dd_observations(frame, rtk):\n",
+-    "        if (o.ref, o.f) not in pinned:              # gauge: pin reference SD ambiguity\n",
+-    "            val.insert(AM(o.ref, o.f), o.sd_ref)\n",
+-    "            graph.addPriorDouble(AM(o.ref, o.f), o.sd_ref,\n",
+-    "                                 gtsam.noiseModel.Isotropic.Sigma(1, 0.5))\n",
+-    "            pinned.add((o.ref, o.f)); seen.add(AM(o.ref, o.f))\n",
+-    "        if AM(o.tgt, o.f) not in seen:\n",
+-    "            val.insert(AM(o.tgt, o.f), o.sd_tgt); seen.add(AM(o.tgt, o.f))\n",
+-    "        graph.add(gtsam.DoubleDifferencePseudorangeFactor(\n",
+-    "            X, *o.pr_args, gtsam.noiseModel.Isotropic.Sigma(1, 0.3 * o.w)))\n",
++    "        ref, target = AM(o.ref, o.f), AM(o.tgt, o.f)\n",
++    "        if ref not in ranges:\n",
++    "            reference = SD(*o.pr_ref, sigma=sigma * o.w_ref)\n",
++    "            ranges[ref] = gtsam.DoubleDifferencePseudorangeFactor(X, rtk.rb, reference)\n",
++    "        ranges[ref].add(SD(*o.pr_target, sigma=sigma * o.w_target))\n",
++    "\n",
++    "        if ref not in seen:\n",
++    "            val.insert(ref, o.sd_ref)\n",
++    "            graph.addPriorDouble(ref, o.sd_ref, gtsam.noiseModel.Isotropic.Sigma(1, 0.5))\n",
++    "            seen.add(ref)\n",
++    "        if target not in seen:\n",
++    "            val.insert(target, o.sd_tgt)\n",
++    "            seen.add(target)\n",
+     "        graph.add(gtsam.DoubleDifferenceCarrierPhaseFactor(\n",
+-    "            X, AM(o.ref, o.f), AM(o.tgt, o.f), *o.cp_args, o.lam,\n",
+-    "            gtsam.noiseModel.Isotropic.Sigma(1, 0.01 * o.w)))\n",
+-    "    isam.update(graph, val)\n",
++    "            X, ref, target, *o.cp_args, o.lam, gtsam.noiseModel.Isotropic.Sigma(1, 0.01 * o.w)))\n",
+     "\n",
+-    "res = isam.calculateEstimate()\n",
+-    "print(\"float  2D=%.3f  3D=%.3f m\" % gnss.enu_error(rtk.pos_ref, rtk.xyz_ref, res.atPoint3(X)))"
++    "    for factor in ranges.values():\n",
++    "        graph.add(factor)\n",
++    "    isam.update(graph, val)\n",
++    "    res = isam.calculateEstimate()\n",
++    "    if ei % 10 == 0 or ei == len(rtk.frames) - 1:\n",
++    "        e2, e3 = gnss.enu_error(rtk.pos_ref, rtk.xyz_ref, res.atPoint3(X))\n",
++    "        print(f\"ep{ei:3d}  float  2D={e2:.3f}  3D={e3:.3f} m\")"
+    ]
+   },
+   {
+@@ -193,28 +192,20 @@
     "id": "cell-07",
     "metadata": {},
     "source": [
@@ -199090,14 +199920,17 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
       "name": "stdout",
       "output_type": "stream",
       "text": [
-       "float  2D=0.155  3D=0.262 m\n",
+-      "float  2D=0.155  3D=0.262 m\n",
 -      "FIXED  2D=0.007  3D=0.015 m  (28 SD ambiguities)\n"
 +      "MAP    2D=0.007  3D=0.015 m  (28 DD ambiguities)\n"
       ]
      }
     ],
-@@ -225,7 +197,7 @@
-     "print(\"float  2D=%.3f  3D=%.3f m\" % gnss.enu_error(rtk.pos_ref, rtk.xyz_ref, res.atPoint3(X)))\n",
+@@ -222,10 +213,9 @@
+     "last = rtk.frames[-1][2]                            # last epoch's DD bundle\n",
+     "nb, fixed = gnss.resolve_integer_ambiguities(rtk.engine, isam, res, X, AM,\n",
+     "                                             last.sat, last.el, seen, rtk.nf, rtk.syss)\n",
+-    "print(\"float  2D=%.3f  3D=%.3f m\" % gnss.enu_error(rtk.pos_ref, rtk.xyz_ref, res.atPoint3(X)))\n",
      "if fixed is not None:\n",
      "    e2, e3 = gnss.enu_error(rtk.pos_ref, rtk.xyz_ref, fixed)\n",
 -    "    print(\"FIXED  2D=%.3f  3D=%.3f m  (%d SD ambiguities)\" % (e2, e3, nb))"
@@ -199105,7 +199938,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
     ]
    },
    {
-@@ -235,21 +207,14 @@
+@@ -235,21 +225,14 @@
     "source": [
      "## Part 2 - PPP-RTK (undifferenced, single receiver + CLAS)\n",
      "\n",
@@ -199129,7 +199962,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
     "outputs": [
      {
       "name": "stdout",
-@@ -290,14 +255,7 @@
+@@ -290,20 +273,20 @@
     "cell_type": "code",
     "execution_count": 6,
     "id": "cell-12",
@@ -199145,7 +199978,35 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
     "outputs": [
      {
       "name": "stdout",
-@@ -354,28 +312,21 @@
+      "output_type": "stream",
+      "text": [
+-      "float  2D=0.203  3D=0.217 m\n"
++      "ep  0  float  2D=0.167  3D=0.170 m\n",
++      "ep 15  float  2D=0.101  3D=0.508 m\n",
++      "ep 30  float  2D=0.200  3D=1.278 m\n",
++      "ep 45  float  2D=0.053  3D=0.881 m\n",
++      "ep 60  float  2D=0.250  3D=1.112 m\n",
++      "ep 75  float  2D=0.152  3D=0.609 m\n",
++      "ep 90  float  2D=0.168  3D=0.611 m\n",
++      "ep 99  float  2D=0.203  3D=0.217 m\n"
+      ]
+     }
+    ],
+@@ -344,9 +327,10 @@
+     "            X, ck, ZT(ei), IO(o.sat), AM(o.sat, o.f), *o.cp_args,\n",
+     "            gtsam.noiseModel.Isotropic.Sigma(1, 0.006 * o.s_el)))\n",
+     "    isam.update(graph, val)\n",
+-    "\n",
+-    "res = isam.calculateEstimate()\n",
+-    "print(\"float  2D=%.3f  3D=%.3f m\" % gnss.enu_error(ppp.pos_ref, ppp.xyz_ref, res.atPoint3(X)))"
++    "    res = isam.calculateEstimate()\n",
++    "    if ei % 15 == 0 or ei == len(ppp.frames) - 1:\n",
++    "        e2, e3 = gnss.enu_error(ppp.pos_ref, ppp.xyz_ref, res.atPoint3(X))\n",
++    "        print(f\"ep{ei:3d}  float  2D={e2:.3f}  3D={e3:.3f} m\")"
+    ]
+   },
+   {
+@@ -354,28 +338,20 @@
     "id": "cell-13",
     "metadata": {},
     "source": [
@@ -199171,14 +200032,17 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
       "name": "stdout",
       "output_type": "stream",
       "text": [
-       "float  2D=0.203  3D=0.217 m\n",
+-      "float  2D=0.203  3D=0.217 m\n",
 -      "FIXED  2D=0.022  3D=0.074 m  (22 SD ambiguities)\n"
 +      "MAP    2D=0.022  3D=0.074 m  (22 grouped SD ambiguities)\n"
       ]
      }
     ],
-@@ -386,7 +337,7 @@
-     "print(\"float  2D=%.3f  3D=%.3f m\" % gnss.enu_error(ppp.pos_ref, ppp.xyz_ref, res.atPoint3(X)))\n",
+@@ -383,10 +359,9 @@
+     "fr = ppp.frames[-1]\n",
+     "nb, fixed = gnss.resolve_integer_ambiguities(ppp.engine, isam, res, X, AM, fr.sat, fr.el,\n",
+     "                                             seen_am, ppp.nf, ppp.syss, conv_sigma=1.0)\n",
+-    "print(\"float  2D=%.3f  3D=%.3f m\" % gnss.enu_error(ppp.pos_ref, ppp.xyz_ref, res.atPoint3(X)))\n",
      "if fixed is not None:\n",
      "    e2, e3 = gnss.enu_error(ppp.pos_ref, ppp.xyz_ref, fixed)\n",
 -    "    print(\"FIXED  2D=%.3f  3D=%.3f m  (%d SD ambiguities)\" % (e2, e3, nb))"
@@ -199186,7 +200050,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
     ]
    },
    {
-@@ -399,6 +350,16 @@
+@@ -399,6 +374,16 @@
      "- [DifferentialPseudorangeExample.ipynb](DifferentialPseudorangeExample.ipynb)\n",
      "- Front-end helper: `gnss_frontend.py`; open-sky CLAS [dataset](https://github.com/hirokawa/cssrlib-data)"
     ]
@@ -199203,7 +200067,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    }
   ],
   "metadata": {
-@@ -417,7 +378,7 @@
+@@ -417,7 +402,7 @@
     "name": "python",
     "nbconvert_exporter": "python",
     "pygments_lexer": "ipython3",
@@ -200690,7 +201554,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
   "nbformat": 4,
 --- /dev/null
 +++ gtsam-4.3.0/python/gtsam/examples/navigation/gnss_frontend.py
-@@ -0,0 +1,535 @@
+@@ -0,0 +1,540 @@
 +"""GNSS front-end helpers for the RTK / PPP-RTK GTSAM examples.
 +
 +Hides the GNSS plumbing (RINEX / QZSS-CLAS decoding, satellite states,
@@ -200790,8 +201654,9 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +def dd_observations(frame, data):
 +    """Yield ready-to-use double differences for one epoch.
 +
-+    Each item carries the integer-ambiguity bookkeeping plus argument tuples to
-+    splat straight into the GTSAM factors:
++    For batched pseudoranges, group by (ref, f) and pass pr_ref and pr_target
++    to SingleDifferencePseudorangeMeasurement. The scalar factors still accept
++    the complete observation tuples:
 +      ``DoubleDifferencePseudorangeFactor(pos, *pr_args, noise)``
 +      ``DoubleDifferenceCarrierPhaseFactor(pos, ambRef, ambTgt, *cp_args, lam, noise)``
 +    """
@@ -200811,7 +201676,10 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +            cp_br = obsb.L[dd.ir[ridx], f] * lam
 +            if 0.0 in (pr_rr, pr_br, cp_rr, cp_br):
 +                continue
-+            rs_ref, rsb_ref = dd.rs[dd.iu[ridx], :3], dd.rsb[dd.ir[ridx], :3]
++            rs_ref = _P3(dd.rs[dd.iu[ridx], :3])
++            rsb_ref = _P3(dd.rsb[dd.ir[ridx], :3])
++            pr_ref = (pr_rr, pr_br, rs_ref, rsb_ref)
++            w_ref = 1.0 / max(np.sin(dd.el[ridx]), 0.1)
 +            sd_ref = ((cp_rr - cp_br) - (pr_rr - pr_br)) / lam
 +            for k in ks:
 +                if k == ridx:
@@ -200822,13 +201690,14 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +                cp_tb = obsb.L[dd.ir[k], f] * lam
 +                if 0.0 in (pr_tr, pr_tb, cp_tr, cp_tb):
 +                    continue
-+                rs_j, rsb_j = dd.rs[dd.iu[k], :3], dd.rsb[dd.ir[k], :3]
-+                w = 1.0 / max(np.sin(min(dd.el[k], dd.el[ridx])), 0.1)
-+                geom = (_P3(rs_ref), _P3(rs_j), _P3(rsb_ref), _P3(rsb_j),
-+                        _P3(data.rb))
++                rs_j, rsb_j = _P3(dd.rs[dd.iu[k], :3]), _P3(dd.rsb[dd.ir[k], :3])
++                w_target = 1.0 / max(np.sin(dd.el[k]), 0.1)
++                geom = (rs_ref, rs_j, rsb_ref, rsb_j, _P3(data.rb))
 +                yield SimpleNamespace(
-+                    ref=ref, tgt=tgt, f=f, lam=lam, w=w,
++                    ref=ref, tgt=tgt, f=f, lam=lam, w=max(w_ref, w_target),
++                    w_ref=w_ref, w_target=w_target,
 +                    sd_ref=sd_ref, sd_tgt=((cp_tr - cp_tb) - (pr_tr - pr_tb)) / lam,
++                    pr_ref=pr_ref, pr_target=(pr_tr, pr_tb, rs_j, rsb_j),
 +                    pr_args=(pr_rr, pr_br, pr_tr, pr_tb, *geom),
 +                    cp_args=(cp_rr, cp_br, cp_tr, cp_tb, *geom))
 +
@@ -212140,7 +213009,68 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      unittest.main()
 --- gtsam-4.3.0.orig/python/gtsam/tests/test_PseudorangeFactor.py
 +++ gtsam-4.3.0/python/gtsam/tests/test_PseudorangeFactor.py
-@@ -53,6 +53,73 @@ class TestPseudorangeFactor(GtsamTestCas
+@@ -17,6 +17,60 @@ from gtsam.utils.test_case import GtsamT
+ 
+ 
+ class TestPseudorangeFactor(GtsamTestCase):
++    def test_batched_double_difference(self):
++        origin = np.zeros(3)
++        sat = np.array([0., 0., 10.])
++        key = gtsam.symbol("x", 2**40 + 1)
++        measurement = gtsam.SingleDifferencePseudorangeMeasurement
++        ref = measurement(10, 10, sat, sat, sigma=0.5)
++        targets = [measurement(11, 10, sat, sat), measurement(8, 10, sat, sat, 2)]
++        batch = gtsam.DoubleDifferencePseudorangeFactor(key, origin, ref, targets)
++        built = gtsam.DoubleDifferencePseudorangeFactor(key, origin, ref)
++        arm = gtsam.DoubleDifferencePseudorangeFactorArm(
++            key, origin, origin, ref, targets)
++        local = gtsam.DoubleDifferencePseudorangeFactorArm(
++            key, origin, origin, gtsam.Pose3(), ref)
++        for target in targets:
++            built.add(target)
++            local.add(target)
++        del targets, ref
++        self.assertTrue(batch.equals(built, 1e-12))
++        self.assertEqual(batch.keys()[0], key)
++        self.assertEqual((batch.size(), batch.dim()), (1, 2))
++        residual = np.array([1., -2.])
++        np.testing.assert_allclose(batch.evaluateError(origin), residual)
++        np.testing.assert_allclose(arm.evaluateError(gtsam.Pose3()), residual)
++        np.testing.assert_allclose(local.evaluateError(gtsam.Pose3()), residual)
++
++        values = gtsam.Values()
++        values.insert(key, origin)
++        covariance = np.diag([1., 4.]) + 0.25
++        expected = 0.5 * residual @ np.linalg.solve(covariance, residual)
++        self.assertAlmostEqual(batch.error(values), expected)
++        with self.assertRaises(ValueError):
++            built.add(measurement(8, 10, sat, sat, 0))
++        self.assertEqual(built.dim(), 2)
++
++    def test_independent_double_difference(self):
++        origin = np.zeros(3)
++        sat = np.array([0., 0., 10.])
++        measurement = gtsam.SingleDifferencePseudorangeMeasurement
++        ref = measurement(10, 10, sat, sat, 0)
++        estimator = gtsam.noiseModel.mEstimator
++        huber = estimator.Huber.Create(1.345, estimator.Base.ReweightScheme.Scalar)
++        factor = gtsam.DoubleDifferencePseudorangeFactor(0, origin, ref, robust=huber)
++        values = gtsam.Values()
++        values.insert(0, origin)
++        cost = 0.0
++        for observation, sigma in [(11, 2), (40, 1)]:
++            factor.add(measurement(observation, 10, sat, sat, sigma))
++            model = gtsam.noiseModel.Robust.Create(
++                huber, gtsam.noiseModel.Isotropic.Sigma(1, sigma))
++            scalar = gtsam.DoubleDifferencePseudorangeFactor(
++                0, 10, 10, observation, 10, sat, sat, sat, sat, origin, model)
++            cost += scalar.error(values)
++        self.assertAlmostEqual(factor.error(values), cost)
++
+     def test_singularity(self):
+         pos = np.zeros(3)
+         values = gtsam.Values()
+@@ -53,6 +107,73 @@ class TestPseudorangeFactor(GtsamTestCas
          factor = gtsam.PseudorangeFactor(0, 1, 4.0, sat_pos, 0.0, model)
          factor.serialize()
  
