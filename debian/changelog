@@ -1,10 +1,31 @@
-gtsam-no-tbb (4.3.0-0ubuntu16~153.gbp3eaf9e) UNRELEASED; urgency=medium
+gtsam-no-tbb (4.3.0-0ubuntu16~154.gbpcf4a08) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @cf4a0882bb7ca01bc7f5d7034c64339b0134aab8 **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @3eaf9e41cb39a31f765f62f8129717b6a563277b **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Tue, 15 Dec 2026 04:15:22 +0000
+  [ DLuminary ]
+  * Check sequential pivots against the eliminated graph
+  * Add HeadingFactor for heading measurements of a body direction
+  * Add HeadingFactorCalib and clarify the HeadingFactor documentation
+  * Address review: wrapper constructors, pickle tests, vertical heading
+  * Store HeadingFactor directions as unit vectors
+
+  [ Frank Dellaert ]
+  * Unify Cholesky/QR pivot safeguards and global post-elimination checks
+  * Check pivots against applied damping and reuse LM linearization diagonals
+  * Use explicit Eigen indices and test conversions for PR quality checks
+  * Check newly eliminated iSAM2 pivots and retry damped fixed-lag solves
+  * Brace pivot checks and explain iSAM2 crossing factors
+
+  [ dellaert@gmail.com ]
+  * Fix narrowing conversions in multifrontal pivot checks
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Tue, 15 Dec 2026 19:32:06 +0000
 
 gtsam-no-tbb (4.3.0-0ubuntu16~152.gbpaa9e4e) resolute; urgency=medium
 
