@@ -1,10 +1,36 @@
-gtsam-no-tbb (4.3.0-0ubuntu16~150.gbp1df4ad) UNRELEASED; urgency=medium
+gtsam-no-tbb (4.3.0-0ubuntu16~151.gbpb41288) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @b412889a2410d8b93e5d46571bbc4de3d0524ff7 **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @1df4ad9d646e043e724d55da894726bd22c2ae97 **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Tue, 15 Dec 2026 02:27:45 +0000
+  [ inuex35 ]
+  * navigation: parameterize NhcFactorCalib with 2-DoF [pitch, yaw] Vector2
+  * docs(navigation): tighten NhcFactorCalib class docstring
+  * test(navigation): avoid static Vector2 init in testNhcFactor for clang-tidy
+  * Address PR #3007 review: clarify NhcFactorCalib docs and reuse lateralVerticalVelocity
+  * navigation: add Z-space partial ambiguity resolution (PAR) to Lattice and AmbiguityGraph
+  * navigation: add external ratioThresholdFn callback and Python test for Z-space PAR
+  * style: fix comment conventions for GTSAM code quality check
+  * python: wrap GnssPartialAmbiguityParams.ratioThresholdFn callback
+  * style(Lattice): document kInv2Sqrt2 constant in bootstrappedSuccessRate
+  * matlab: move GnssPartialAmbiguityParams into ambiguity_graph.i for LatticeReduction enum visibility
+  * docs(AmbiguityGraph): clarify suffix ordering dependence in resolvePartial
+  * perf(Lattice): add reducedSuffix() to reuse cached triangular blocks in Z-space PAR
+
+  [ Bayram Gök ]
+  * Propagate sensor-frame bias Jacobians in manifold IMU preintegration
+  * Share the bias Jacobian update across manifold and Lie-group preintegration
+  * Describe the sensor-pose bias Jacobian test
+
+  [ Frank Dellaert ]
+  * Explain the reduced suffix regression and trim wrapper whitespace
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Tue, 15 Dec 2026 04:12:48 +0000
 
 gtsam-no-tbb (4.3.0-0ubuntu16~149.gbp139e66) resolute; urgency=medium
 

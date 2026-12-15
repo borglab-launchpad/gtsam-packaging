@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Borglab Builder <borglab.launchpad@gmail.com>
-Date: Dec, 15 2026 02:25:17 +0000
+Date: Dec, 15 2026 04:12:50 +0000
 Subject: [PATCH] <short summary of the patch>
 
 TODO: Put a short summary on the line above and replace this paragraph
@@ -4300,7 +4300,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
        }
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam/base/Lattice.cpp
-@@ -0,0 +1,903 @@
+@@ -0,0 +1,941 @@
 +/* ----------------------------------------------------------------------------
 +
 + * GTSAM Copyright 2010, Georgia Tech Research Corporation,
@@ -5125,6 +5125,44 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  return LatticePoint{uOrig, pt, pt.squaredNorm()};
 +}
 +
++double Lattice::bootstrappedSuccessRate(size_t startIndex) const {
++  const size_t n = dimension();
++  if (startIndex > n) {
++    throw std::out_of_range(
++        "Lattice::bootstrappedSuccessRate: startIndex exceeds dimension");
++  }
++  // 1 / (2 * sqrt(2)) for 2*Phi(1/(2*sigma)) - 1 = erf(G3(i,i) / (2*sqrt(2))).
++  constexpr double kInv2Sqrt2 = 0.35355339059327376220042218105242452;
++  double prob = 1.0;
++  for (size_t i = startIndex; i < n; ++i) {
++    prob *= std::erf(lowerTriangular_(static_cast<Eigen::Index>(i),
++                                      static_cast<Eigen::Index>(i)) *
++                     kInv2Sqrt2);
++  }
++  return prob;
++}
++
++Lattice Lattice::reducedSuffix(size_t startIndex) const {
++  const size_t n = dimension();
++  if (startIndex >= n) {
++    throw std::out_of_range(
++        "Lattice::reducedSuffix: startIndex must be less than dimension");
++  }
++  const auto m = static_cast<Eigen::Index>(n - startIndex);
++  Lattice suffix;
++  suffix.reduction_ = LatticeReduction::None;
++  suffix.lowerTriangular_ = lowerTriangular_.bottomRightCorner(m, m);
++  suffix.generator_ = suffix.lowerTriangular_;
++  suffix.reducedGenerator_ = suffix.lowerTriangular_;
++  suffix.unimodularTransform_ = Matrix::Identity(m, m);
++  suffix.rotation_ = Matrix::Identity(m, m);
++  // The trailing block of H_3 = G_3^{-1} is exactly G_{3,22}^{-1} because G_3
++  // is lower triangular.
++  suffix.inverseLowerTriangular_ =
++      inverseLowerTriangular_.bottomRightCorner(m, m);
++  return suffix;
++}
++
 +bool Lattice::isLllReduced(double delta, double tol) const {
 +  const Eigen::Index n = lowerTriangular_.rows();
 +  // Condition (9): |v_{k, i}| <= |v_{i, i}| / 2 for all k > i
@@ -5206,7 +5244,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}  // namespace gtsam
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam/base/Lattice.h
-@@ -0,0 +1,302 @@
+@@ -0,0 +1,330 @@
 +/* ----------------------------------------------------------------------------
 +
 + * GTSAM Copyright 2010, Georgia Tech Research Corporation,
@@ -5348,6 +5386,8 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  Matrix rotation_;              ///< Orthonormal n x m matrix Q (G_2 = G_3 Q).
 +  Matrix inverseLowerTriangular_;  ///< Cached n x n inverse H_3 = G_3^{-1}.
 +
++  Lattice() = default;
++
 +  /// Reuse an available inverse generator for MLAMBDA, or pass an empty matrix.
 +  Lattice(const Matrix& generator, LatticeReduction reduction,
 +          Matrix inverseGenerator);
@@ -5478,6 +5518,32 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  const Matrix& inverseLowerTriangular() const {
 +    return inverseLowerTriangular_;
 +  }
++
++  /**
++   * Bootstrapped integer success rate lower bound (Teunissen, 1998) for the
++   * reduced Z-space suffix z[startIndex .. n-1]:
++   *   P_BS(startIndex) = prod_{i = startIndex}^{n-1} erf(G_3(i, i) / (2 sqrt(2))).
++   *
++   * Because Q_z = H_3^T H_3 with lower-triangular H_3 = G_3^{-1}, the
++   * conditional standard deviation of z_i given z_{i+1..n-1} is H_3(i, i) =
++   * 1 / G_3(i, i).
++   *
++   * @param startIndex First reduced component included (0 <= startIndex <= n).
++   * @return Bootstrapped success probability in [0, 1].
++   */
++  double bootstrappedSuccessRate(size_t startIndex = 0) const;
++
++  /**
++   * Return the reduced Z-space suffix sub-lattice on components
++   * `z[startIndex .. n-1]`, reusing the trailing lower-triangular blocks
++   * `G_3[k:, k:]` and `H_3[k:, k:]` directly without QR or matrix inversion.
++   *
++   * Equivalent to `Lattice(lowerTriangular().bottomRightCorner(m, m),
++   * LatticeReduction::None)` where `m = n - startIndex`.
++   *
++   * @param startIndex First reduced component included (0 <= startIndex < n).
++   */
++  Lattice reducedSuffix(size_t startIndex) const;
 +
 +  /**
 +   * Verify whether the preprocessed basis G_3 satisfies the LLL reduction
@@ -5707,7 +5773,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      assert(variableColOffsets_[block] < matrix_.cols() &&
 --- gtsam-no-tbb-4.3.0.orig/gtsam/base/base.i
 +++ gtsam-no-tbb-4.3.0/gtsam/base/base.i
-@@ -110,4 +110,61 @@ virtual class GenericValue : gtsam::Valu
+@@ -110,4 +110,63 @@ virtual class GenericValue : gtsam::Valu
    void serializable() const;
  };
  
@@ -5762,6 +5828,8 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  const gtsam::Matrix& lowerTriangular() const;
 +  const gtsam::Matrix& rotation() const;
 +  const gtsam::Matrix& inverseLowerTriangular() const;
++  double bootstrappedSuccessRate(size_t startIndex = 0) const;
++  gtsam::Lattice reducedSuffix(size_t startIndex) const;
 +  bool isLllReduced(double delta = 0.75, double tol = 1e-9) const;
 +  bool isKzReduced(double tol = 1e-9) const;
 +  void print(string s = "") const;
@@ -6167,7 +6235,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}  // namespace gtsam::lattice_scenarios
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam/base/tests/testLattice.cpp
-@@ -0,0 +1,378 @@
+@@ -0,0 +1,435 @@
 +/* ----------------------------------------------------------------------------
 +
 + * GTSAM Copyright 2010, Georgia Tech Research Corporation,
@@ -6537,6 +6605,63 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  EXPECT_LONGS_EQUAL(3, internal::latticeSearchNodes(lattice, estimate, 2));
 +  EXPECT_DOUBLES_EQUAL(-1.0, result.coordinates(0, 0), 0.0);
 +  EXPECT_DOUBLES_EQUAL(0.16, result.squaredDistances(1), 1e-12);
++}
++
++// Verify Teunissen's bootstrapped success rate on diagonal and reduced bases.
++TEST(Lattice, BootstrappedSuccessRate) {
++  Matrix3 cov = Matrix3::Zero();
++  cov(0, 0) = 1.0;     // sigma = 1.0
++  cov(1, 1) = 0.04;    // sigma = 0.2
++  cov(2, 2) = 0.0025;  // sigma = 0.05
++  const auto lattice = Lattice::FromCovariance(cov, LatticeReduction::None);
++
++  const double p0 = std::erf(1.0 / (2.0 * std::sqrt(2.0) * 1.0));
++  const double p1 = std::erf(1.0 / (2.0 * std::sqrt(2.0) * 0.2));
++  const double p2 = std::erf(1.0 / (2.0 * std::sqrt(2.0) * 0.05));
++
++  EXPECT_DOUBLES_EQUAL(p0 * p1 * p2, lattice.bootstrappedSuccessRate(0), 1e-12);
++  EXPECT_DOUBLES_EQUAL(p1 * p2, lattice.bootstrappedSuccessRate(1), 1e-12);
++  EXPECT_DOUBLES_EQUAL(p2, lattice.bootstrappedSuccessRate(2), 1e-12);
++  EXPECT_DOUBLES_EQUAL(1.0, lattice.bootstrappedSuccessRate(3), 1e-12);
++  CHECK_EXCEPTION(lattice.bootstrappedSuccessRate(4), std::out_of_range);
++
++  // Reduced basis maintains monotonicity across suffixes.
++  const auto reduced = Lattice::FromCovariance(cov, LatticeReduction::MLAMBDA);
++  EXPECT(reduced.bootstrappedSuccessRate(0) <=
++         reduced.bootstrappedSuccessRate(1) + 1e-15);
++  EXPECT(reduced.bootstrappedSuccessRate(1) <=
++         reduced.bootstrappedSuccessRate(2) + 1e-15);
++  EXPECT_DOUBLES_EQUAL(1.0, reduced.bootstrappedSuccessRate(3), 1e-12);
++}
++
++/* ************************************************************************* */
++// Verify cached suffixes match rebuilt lattices in factors and search results.
++TEST(Lattice, ReducedSuffixMatchesRebuiltSubLattice) {
++  Matrix3 cov;
++  cov << 1.5, 0.9, -0.4,
++         0.9, 0.8, -0.2,
++        -0.4, -0.2, 0.25;
++  const auto reduced = Lattice::FromCovariance(cov, LatticeReduction::MLAMBDA);
++  const Matrix& G3 = reduced.lowerTriangular();
++  Vector3 zHat;
++  zHat << 1.37, -2.42, 0.18;
++
++  for (size_t k = 0; k < 3; ++k) {
++    const auto m = static_cast<Eigen::Index>(3 - k);
++    const Lattice suffix = reduced.reducedSuffix(k);
++    const Lattice rebuilt(G3.bottomRightCorner(m, m), LatticeReduction::None);
++    EXPECT(assert_equal(rebuilt.lowerTriangular(), suffix.lowerTriangular(),
++                        1e-12));
++    EXPECT(assert_equal(rebuilt.inverseLowerTriangular(),
++                        suffix.inverseLowerTriangular(), 1e-12));
++    const Vector zTail = zHat.tail(m);
++    const auto kSuffix = suffix.kClosestIntegers(zTail, 2);
++    const auto kRebuilt = rebuilt.kClosestIntegers(zTail, 2);
++    EXPECT(assert_equal(kRebuilt.coordinates, kSuffix.coordinates, 1e-12));
++    EXPECT(assert_equal(kRebuilt.squaredDistances, kSuffix.squaredDistances,
++                        1e-12));
++  }
++  CHECK_EXCEPTION(reduced.reducedSuffix(3), std::out_of_range);
 +}
 +
 +}  // namespace lattice_fixture
@@ -80148,7 +80273,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  BOOST_CLASS_EXPORT_GUID(gtsam::JacobianFactor, "gtsam::JacobianFactor")
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam/navigation/AmbiguityGraph.cpp
-@@ -0,0 +1,754 @@
+@@ -0,0 +1,924 @@
 +/* ----------------------------------------------------------------------------
 +
 + * GTSAM Copyright 2010, Georgia Tech Research Corporation,
@@ -80370,11 +80495,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +      "AmbiguityGraph: targetKeys must have Point3, double, or Vector values");
 +}
 +
-+/// Shared prepared conditioning state used by both MAP and hybrid paths.
++// Shared prepared conditioning state used by MAP, PAR, and hybrid paths.
 +struct PreparedConditioning {
 +  Vector xHat;
 +  std::vector<Eigen::Index> targetDims;
 +  Vector uHat;
++  Matrix sigmaXX;  // Float target covariance Sigma_xx (dimX x dimX)
++  Matrix sigmaXU;  // Float cross-covariance Sigma_xu (dimX x n)
 +  Matrix gain;     ///< G = Sigma_xu * Q_uu^{-1} (dimX x n)
 +  Matrix condCov;  ///< Sigma_{x|u} = Sigma_xx - G * Sigma_ux (dimX x dimX)
 +  Lattice lattice;
@@ -80490,9 +80617,10 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +
 +  Lattice lattice = Lattice::FromCovariance(Qdd, reduction);
 +
-+  return PreparedConditioning{std::move(xHat), std::move(targetDims), uHat,
-+                              gain,            std::move(condCov),
-+                              std::move(lattice)};
++  return PreparedConditioning{std::move(xHat),    std::move(targetDims),
++                              uHat,               std::move(SigmaXX),
++                              std::move(SigmaXU), gain,
++                              std::move(condCov), std::move(lattice)};
 +}
 +
 +/// Choose a collision-free discrete mode key not used anywhere in the graph.
@@ -80667,6 +80795,116 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +                                   kres.coordinates, kres.squaredDistances};
 +}
 +
++// Validate Z-space PAR parameters.
++void validatePartialParams(const GnssPartialAmbiguityParams& params) {
++  if (!std::isfinite(params.minSuccessRate) || params.minSuccessRate < 0.0 ||
++      params.minSuccessRate > 1.0) {
++    throw std::invalid_argument(
++        "AmbiguityGraph::resolvePartial: minSuccessRate must be in [0, 1]");
++  }
++  if (!std::isfinite(params.ratioThreshold) || params.ratioThreshold < 0.0) {
++    throw std::invalid_argument(
++        "AmbiguityGraph::resolvePartial: ratioThreshold must be finite and "
++        "non-negative");
++  }
++  if (params.minFixed == 0) {
++    throw std::invalid_argument(
++        "AmbiguityGraph::resolvePartial: minFixed must be at least 1");
++  }
++}
++
++// Perform Z-space Partial Ambiguity Resolution on prepared conditioning state.
++GnssPartialAmbiguityResult solvePartialFromPrepared(
++    const PreparedConditioning& prep,
++    const GnssPartialAmbiguityParams& params) {
++  validatePartialParams(params);
++  const size_t n = prep.lattice.dimension();
++
++  GnssPartialAmbiguityResult result;
++  result.numTotal = n;
++  result.targetState = prep.xHat;
++  result.targetCovariance = prep.sigmaXX;
++
++  if (n < params.minFixed) {
++    return result;
++  }
++
++  // W is unimodular integer (|det W| = 1) with u = W^T * z, so z = W^{-T} * u.
++  // Round W^{-1} to exact integers to avoid floating-point drift.
++  const Matrix Winv =
++      prep.lattice.unimodularTransform().inverse().array().round().matrix();
++  const Matrix ZallT = Winv.transpose();
++  const Vector zHat = ZallT * prep.uHat;
++  const Matrix& G3 = prep.lattice.lowerTriangular();
++
++  for (size_t k = 0; k <= n - params.minFixed; ++k) {
++    const double ps = prep.lattice.bootstrappedSuccessRate(k);
++    result.successRate = ps;
++    if (ps < params.minSuccessRate) {
++      continue;
++    }
++
++    const auto m = static_cast<Eigen::Index>(n - k);
++    const Matrix G3_22 = G3.bottomRightCorner(m, m);
++    const Vector zHat2 = zHat.tail(m);
++    const Lattice subLattice = prep.lattice.reducedSuffix(k);
++
++    const double threshold =
++        params.ratioThresholdFn
++            ? params.ratioThresholdFn(static_cast<size_t>(m), ps)
++            : params.ratioThreshold;
++    if (!std::isfinite(threshold) || threshold < 0.0) {
++      throw std::invalid_argument(
++          "AmbiguityGraph::resolvePartial: ratioThresholdFn must return a "
++          "finite non-negative threshold");
++    }
++
++    Vector zFixed;
++    double d0 = 0.0;
++    double d1 = std::numeric_limits<double>::quiet_NaN();
++    bool accepted = false;
++
++    if (threshold > 0.0) {
++      const KClosestPointsResult kres = subLattice.kClosestIntegers(zHat2, 2);
++      zFixed = kres.coordinates.row(0).transpose();
++      d0 = kres.squaredDistances(0);
++      if (kres.size() >= 2) {
++        d1 = kres.squaredDistances(1);
++        accepted = (d1 > d0) && (d0 == 0.0 || d1 >= threshold * d0);
++      } else {
++        d1 = std::numeric_limits<double>::infinity();
++        accepted = true;
++      }
++    } else {
++      const LatticePoint best = subLattice.closestInteger(zHat2);
++      zFixed = best.coordinates;
++      d0 = best.squaredDistance;
++      accepted = true;
++    }
++
++    result.squaredDistance = d0;
++    result.secondSquaredDistance = d1;
++
++    if (accepted) {
++      // Q_{z2,z2}^{-1} = G3_22 * G3_22^T directly from lower-triangular G3.
++      const Matrix Z2T = ZallT.bottomRows(m);
++      const Matrix Sigma_xz2 = prep.sigmaXU * Z2T.transpose();
++      const Matrix M = Sigma_xz2 * G3_22;
++      result.fixed = true;
++      result.numFixed = static_cast<size_t>(m);
++      result.fixedZ = std::move(zFixed);
++      result.zTransform = Z2T;
++      result.targetState =
++          prep.xHat + M * (G3_22.transpose() * (result.fixedZ - zHat2));
++      Matrix cov = prep.sigmaXX - M * M.transpose();
++      result.targetCovariance = 0.5 * (cov + cov.transpose().eval());
++      return result;
++    }
++  }
++
++  return result;
++}
++
 +}  // namespace
 +
 +/* ************************************************************************* */
@@ -80736,6 +80974,39 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    std::cout << "  secondSquaredDistance: " << secondSquaredDistance << "\n";
 +  }
 +  std::cout << ")\n";
++}
++
++void GnssPartialAmbiguityParams::print(const std::string& s) const {
++  std::cout << (s.empty() ? "" : s + " ") << "GnssPartialAmbiguityParams("
++            << "minSuccessRate=" << minSuccessRate
++            << ", ratioThreshold=" << ratioThreshold
++            << ", minFixed=" << minFixed << ")\n";
++}
++
++double GnssPartialAmbiguityResult::ratio() const {
++  if (!std::isfinite(secondSquaredDistance) &&
++      !std::isinf(secondSquaredDistance)) {
++    return std::numeric_limits<double>::quiet_NaN();
++  }
++  if (squaredDistance == 0.0) {
++    return secondSquaredDistance > 0.0
++               ? std::numeric_limits<double>::infinity()
++               : std::numeric_limits<double>::quiet_NaN();
++  }
++  return secondSquaredDistance / squaredDistance;
++}
++
++void GnssPartialAmbiguityResult::print(const std::string& s) const {
++  std::cout << (s.empty() ? "" : s + " ") << "GnssPartialAmbiguityResult(\n"
++            << "  fixed: " << (fixed ? "true" : "false") << " (" << numFixed
++            << "/" << numTotal << ")\n"
++            << "  successRate: " << successRate << "\n"
++            << "  squaredDistance: " << squaredDistance << "\n";
++  if (std::isfinite(secondSquaredDistance)) {
++    std::cout << "  secondSquaredDistance: " << secondSquaredDistance
++              << " (ratio=" << ratio() << ")\n";
++  }
++  std::cout << "  targetState: " << targetState.transpose() << "\n)\n";
 +}
 +
 +Vector GnssHybridAmbiguityResult::bieState() const {
@@ -80902,10 +81173,34 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  return solveHybridFromPrepared(prep, floatValues, targetKeys, edges_, kBest);
 +}
 +
++GnssPartialAmbiguityResult AmbiguityGraph::resolvePartial(
++    const NonlinearFactorGraph& graph, const Values& floatValues,
++    const KeyVector& targetKeys,
++    const GnssPartialAmbiguityParams& params) const {
++  validatePartialParams(params);
++  const KeyVector uniqueKeys = buildUniqueQueryKeys(edges_, targetKeys);
++  const Marginals marginals(graph, floatValues);
++  const JointMarginal jm = marginals.jointMarginalCovariance(uniqueKeys);
++  const PreparedConditioning prep = prepareConditioning(
++      edges_, cycleBasis_, floatValues, targetKeys, jm, params.reduction);
++  return solvePartialFromPrepared(prep, params);
++}
++
++GnssPartialAmbiguityResult AmbiguityGraph::resolvePartial(
++    const ISAM2& isam, const Values& floatValues, const KeyVector& targetKeys,
++    const GnssPartialAmbiguityParams& params) const {
++  validatePartialParams(params);
++  const KeyVector uniqueKeys = buildUniqueQueryKeys(edges_, targetKeys);
++  const JointMarginal jm = isam.jointMarginalCovariance(uniqueKeys);
++  const PreparedConditioning prep = prepareConditioning(
++      edges_, cycleBasis_, floatValues, targetKeys, jm, params.reduction);
++  return solvePartialFromPrepared(prep, params);
++}
++
 +}  // namespace gtsam
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam/navigation/AmbiguityGraph.h
-@@ -0,0 +1,350 @@
+@@ -0,0 +1,446 @@
 +/* ----------------------------------------------------------------------------
 +
 + * GTSAM Copyright 2010, Georgia Tech Research Corporation,
@@ -80950,6 +81245,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +#include <gtsam/nonlinear/NonlinearFactorGraph.h>
 +
 +#include <cstddef>
++#include <functional>
 +#include <limits>
 +#include <string>
 +#include <vector>
@@ -81085,6 +81381,75 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +      std::numeric_limits<double>::quiet_NaN();  ///< Runner-up d_1^2 (or NaN).
 +
 +  /// Print the MAP integer cycles, target state, and available distances.
++  void print(const std::string& s = "") const;
++};
++
++/**
++ * Configuration for decorrelated (Z-space) Partial Ambiguity Resolution (PAR)
++ * in `AmbiguityGraph::resolvePartial(...)`.
++ *
++ * Selects the longest suffix z[k..n-1] (dropping the prefix z[0..k-1]) in the
++ * chosen basis that achieves at least `minSuccessRate` (bootstrapped success
++ * rate) and passes the ratio test `d_1^2 / d_0^2 >= ratioThreshold` (when
++ * `ratioThreshold > 0`), without discarding entire satellites. Because only
++ * prefixes are dropped, the selected subset depends on the basis ordering
++ * (e.g. `MLAMBDA` orders components by precision, whereas `None` keeps the
++ * cycle-basis order).
++ *
++ * @ingroup navigation
++ */
++struct GTSAM_EXPORT GnssPartialAmbiguityParams {
++  /// Optional callback `(numFixed, successRate) -> ratioThreshold` (e.g. FFRT).
++  using RatioThresholdFn = std::function<double(size_t, double)>;
++
++  double minSuccessRate = 0.995;  ///< Minimum bootstrapped success rate in [0, 1].
++  double ratioThreshold = 3.0;    ///< Fixed ratio threshold d_1^2 / d_0^2 (0 disables).
++  size_t minFixed = 4;            ///< Minimum number of fixed Z-space combinations.
++  LatticeReduction reduction =
++      LatticeReduction::MLAMBDA;  ///< Lattice basis reduction strategy.
++  RatioThresholdFn ratioThresholdFn;  ///< Overrides ratioThreshold when set.
++
++  GnssPartialAmbiguityParams() = default;
++  GnssPartialAmbiguityParams(
++      double minSuccessRate, double ratioThreshold = 3.0, size_t minFixed = 4,
++      LatticeReduction reduction = LatticeReduction::MLAMBDA,
++      RatioThresholdFn ratioThresholdFn = {})
++      : minSuccessRate(minSuccessRate),
++        ratioThreshold(ratioThreshold),
++        minFixed(minFixed),
++        reduction(reduction),
++        ratioThresholdFn(std::move(ratioThresholdFn)) {}
++
++  void print(const std::string& s = "") const;
++};
++
++/**
++ * Result returned by `AmbiguityGraph::resolvePartial(...)` (Z-space PAR).
++ *
++ * When `fixed` is true, `numFixed` (m = n - k) decorrelated integer linear
++ * combinations `zTransform * u = fixedZ` were resolved and used to condition
++ * `targetState` and `targetCovariance`. When `fixed` is false, `targetState`
++ * and `targetCovariance` hold the float estimate and covariance.
++ *
++ * @ingroup navigation
++ */
++struct GTSAM_EXPORT GnssPartialAmbiguityResult {
++  bool fixed = false;       ///< True if a Z-space subset passed validation.
++  size_t numFixed = 0;      ///< Number of fixed Z-space combinations m = n - k.
++  size_t numTotal = 0;      ///< Total number of observable fundamental cycles n.
++  Vector fixedZ;            ///< Fixed integer Z-space vector z_2 in Z^m.
++  Matrix zTransform;        ///< (m x n) integer matrix Z_2^T with z_2 = Z_2^T u.
++  Vector targetState;       ///< Conditional (or float if !fixed) target state.
++  Matrix targetCovariance;  ///< Conditional (or float if !fixed) covariance.
++  double successRate = 0.0; ///< Bootstrapped success rate of the tested subset.
++  double squaredDistance = 0.0;  ///< Best squared Mahalanobis distance d_0^2.
++  double secondSquaredDistance =
++      std::numeric_limits<double>::quiet_NaN();  ///< Runner-up d_1^2 (or NaN).
++
++  /// Ratio d_1^2 / d_0^2 (inf if d_0^2 == 0 and d_1^2 > 0, NaN if unavailable).
++  double ratio() const;
++
++  /// Print a summary of the partial ambiguity resolution result.
 +  void print(const std::string& s = "") const;
 +};
 +
@@ -81253,6 +81618,32 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +      const ISAM2& isam, const Values& floatValues, const KeyVector& targetKeys,
 +      size_t kBest = 25,
 +      LatticeReduction reduction = LatticeReduction::LLL) const;
++
++  /**
++   * Resolve a partial subset of decorrelated Z-space integer combinations from
++   * a converged batch float `NonlinearFactorGraph` (Z-space PAR).
++   *
++   * Selects the longest suffix z[k..n-1] (m = n - k >= `params.minFixed`) in
++   * the chosen basis that passes both `Lattice::bootstrappedSuccessRate(k)` and
++   * the ratio test on `G_3[k:, k:]`, then conditions `targetKeys` on the fixed
++   * integer combinations `Z_2^T u = fixedZ`. Because it searches over suffixes
++   * rather than arbitrary subsets, the result depends on the basis ordering
++   * induced by `params.reduction`.
++   */
++  GnssPartialAmbiguityResult resolvePartial(
++      const NonlinearFactorGraph& graph, const Values& floatValues,
++      const KeyVector& targetKeys,
++      const GnssPartialAmbiguityParams& params =
++          GnssPartialAmbiguityParams()) const;
++
++  /**
++   * Resolve a partial subset of decorrelated Z-space integer combinations from
++   * an incremental `ISAM2` float estimate (Z-space PAR).
++   */
++  GnssPartialAmbiguityResult resolvePartial(
++      const ISAM2& isam, const Values& floatValues, const KeyVector& targetKeys,
++      const GnssPartialAmbiguityParams& params =
++          GnssPartialAmbiguityParams()) const;
 +};
 +
 +}  // namespace gtsam
@@ -83387,6 +83778,79 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      }
      this->P_ = A_local * this->P_ * A_local.transpose() + Q;
    }
+--- gtsam-no-tbb-4.3.0.orig/gtsam/navigation/LieGroupPreintegration.cpp
++++ gtsam-no-tbb-4.3.0/gtsam/navigation/LieGroupPreintegration.cpp
+@@ -25,54 +25,6 @@ LieGroupPreintegration::LieGroupPreinteg
+     : ManifoldPreintegration(params, biasHat) {}
+ 
+ /* ************************************************************************* */
+-void LieGroupPreintegration::updateBiasJacobians(
+-    const Rot3& oldRotation, const Vector3& /*bodyAcceleration*/,
+-    const Vector3& /*bodyOmega*/, double /*dt*/, const Matrix9& stateTransition,
+-    const Matrix93& accelerationJacobian, const Matrix93& omegaJacobian) {
+-  const Matrix3 oldRotationTranspose = oldRotation.transpose();
+-  const Matrix3 oldPosition_H_biasAcc = oldRotationTranspose * delPdelBiasAcc_;
+-  const Matrix3 oldVelocity_H_biasAcc = oldRotationTranspose * delVdelBiasAcc_;
+-  const Matrix3 oldPosition_H_biasOmega =
+-      oldRotationTranspose * delPdelBiasOmega_;
+-  const Matrix3 oldVelocity_H_biasOmega =
+-      oldRotationTranspose * delVdelBiasOmega_;
+-
+-  // The NavState transition has the exact block structure
+-  //
+-  //                       [ A00   0    0  ]
+-  //                   A = [ A10  A11  A12 ] .
+-  //                       [ A20   0   A22 ]
+-  //
+-  // Apply only its nonzero 3x3 blocks to the two bias Jacobians.
+-  const auto A00 = stateTransition.block<3, 3>(0, 0);
+-  const auto A10 = stateTransition.block<3, 3>(3, 0);
+-  const auto A11 = stateTransition.block<3, 3>(3, 3);
+-  const auto A12 = stateTransition.block<3, 3>(3, 6);
+-  const auto A20 = stateTransition.block<3, 3>(6, 0);
+-  const auto A22 = stateTransition.block<3, 3>(6, 6);
+-  const Matrix3 newRotation_H_biasOmega =
+-      A00 * delRdelBiasOmega_ - omegaJacobian.topRows<3>();
+-  const Matrix3 newPosition_H_biasAcc = A11 * oldPosition_H_biasAcc +
+-                                        A12 * oldVelocity_H_biasAcc -
+-                                        accelerationJacobian.middleRows<3>(3);
+-  const Matrix3 newVelocity_H_biasAcc =
+-      A22 * oldVelocity_H_biasAcc - accelerationJacobian.bottomRows<3>();
+-  const Matrix3 newPosition_H_biasOmega =
+-      A10 * delRdelBiasOmega_ + A11 * oldPosition_H_biasOmega +
+-      A12 * oldVelocity_H_biasOmega - omegaJacobian.middleRows<3>(3);
+-  const Matrix3 newVelocity_H_biasOmega = A20 * delRdelBiasOmega_ +
+-                                          A22 * oldVelocity_H_biasOmega -
+-                                          omegaJacobian.bottomRows<3>();
+-
+-  const Matrix3 newRotation = deltaXij_.R();
+-  delRdelBiasOmega_ = newRotation_H_biasOmega;
+-  delPdelBiasAcc_ = newRotation * newPosition_H_biasAcc;
+-  delPdelBiasOmega_ = newRotation * newPosition_H_biasOmega;
+-  delVdelBiasAcc_ = newRotation * newVelocity_H_biasAcc;
+-  delVdelBiasOmega_ = newRotation * newVelocity_H_biasOmega;
+-}
+-
+-/* ************************************************************************* */
+ void LieGroupPreintegration::updateFactor(const Vector3& bodyAcceleration,
+                                           const Vector3& bodyOmega, double dt,
+                                           OptionalJacobian<9, 9> F,
+--- gtsam-no-tbb-4.3.0.orig/gtsam/navigation/LieGroupPreintegration.h
++++ gtsam-no-tbb-4.3.0/gtsam/navigation/LieGroupPreintegration.h
+@@ -55,13 +55,6 @@ class GTSAM_EXPORT LieGroupPreintegratio
+                     OptionalJacobian<9, 3> G1 = {},
+                     OptionalJacobian<9, 3> G2 = {}) override;
+ 
+-  void updateBiasJacobians(const Rot3& oldRotation,
+-                           const Vector3& bodyAcceleration,
+-                           const Vector3& bodyOmega, double dt,
+-                           const Matrix9& stateTransition,
+-                           const Matrix93& accelerationJacobian,
+-                           const Matrix93& omegaJacobian) override;
+-
+  private:
+ #if GTSAM_ENABLE_BOOST_SERIALIZATION
+   friend class boost::serialization::access;
 --- gtsam-no-tbb-4.3.0.orig/gtsam/navigation/ManifoldEKF.h
 +++ gtsam-no-tbb-4.3.0/gtsam/navigation/ManifoldEKF.h
 @@ -144,13 +144,16 @@ class ManifoldEKF {
@@ -83536,6 +84000,100 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
               (Jacobian*)nullptr))>> : std::true_type {};
  };
  
+--- gtsam-no-tbb-4.3.0.orig/gtsam/navigation/ManifoldPreintegration.cpp
++++ gtsam-no-tbb-4.3.0/gtsam/navigation/ManifoldPreintegration.cpp
+@@ -75,8 +75,6 @@ void ManifoldPreintegration::update(cons
+         D_correctedOmega_omega);
+   }
+ 
+-  const Rot3 oldRotation = deltaXij_.attitude();
+-
+   // Do update. The transition and measurement Jacobians are also needed to
+   // propagate the accumulated bias Jacobians, even if the caller omits them.
+   Matrix9 stateTransition;
+@@ -96,8 +94,8 @@ void ManifoldPreintegration::update(cons
+     *accelerationOutput *= D_correctedAcc_acc;  // Must be last.
+   }
+ 
+-  updateBiasJacobians(oldRotation, acc, omega, dt, *stateTransitionOutput,
+-                      *accelerationOutput, *omegaOutput);
++  updateBiasJacobians(dt, *stateTransitionOutput, *accelerationOutput,
++                      *omegaOutput);
+ }
+ 
+ //------------------------------------------------------------------------------
+@@ -111,29 +109,29 @@ void ManifoldPreintegration::updateFacto
+ 
+ //------------------------------------------------------------------------------
+ void ManifoldPreintegration::updateBiasJacobians(
+-    const Rot3& oldRotation, const Vector3& bodyAcceleration,
+-    const Vector3& bodyOmega, double dt, const Matrix9& /*stateTransition*/,
+-    const Matrix93& /*accelerationJacobian*/,
+-    const Matrix93& /*omegaJacobian*/) {
+-  Matrix3 acceleration_H_rotation;
+-  oldRotation.rotate(bodyAcceleration, acceleration_H_rotation);
+-  const Matrix3 acceleration_H_biasOmega =
+-      acceleration_H_rotation * delRdelBiasOmega_;
+-
+-  const Vector3 integratedOmega = bodyOmega * dt;
+-  Matrix3 incrementRotation_H_integratedOmega;
+-  const Rot3 incrementRotation =
+-      Rot3::Expmap(integratedOmega, incrementRotation_H_integratedOmega);
+-  delRdelBiasOmega_ = incrementRotation.transpose() * delRdelBiasOmega_ -
+-                      incrementRotation_H_integratedOmega * dt;
+-
+-  const double halfDtSquared = 0.5 * dt * dt;
+-  const Matrix3 oldR = oldRotation.matrix();
+-  delPdelBiasAcc_ += delVdelBiasAcc_ * dt - halfDtSquared * oldR;
++    double dt, const Matrix9& stateTransition,
++    const Matrix93& accelerationJacobian, const Matrix93& omegaJacobian) {
++  // The input Jacobians already include the sensor rotation and lever arm.
++  // Bias enters with a minus sign. NavState's velocity perturbations are
++  // local to the updated state, while the stored derivatives use frame i.
++  const Matrix3 rotation = deltaXij_.R();
++  const Matrix3 velocityIncrement_H_biasAcc =
++      -rotation * accelerationJacobian.bottomRows<3>();
++  const Matrix3 velocityIncrement_H_biasOmega =
++      rotation * (stateTransition.block<3, 3>(6, 0) * delRdelBiasOmega_ -
++                  omegaJacobian.bottomRows<3>());
++
++  // Each acceleration increment contributes half a time step times its
++  // velocity increment to position. Use the previous velocity derivatives.
++  delPdelBiasAcc_ +=
++      dt * delVdelBiasAcc_ + 0.5 * dt * velocityIncrement_H_biasAcc;
+   delPdelBiasOmega_ +=
+-      dt * delVdelBiasOmega_ + halfDtSquared * acceleration_H_biasOmega;
+-  delVdelBiasAcc_ -= oldR * dt;
+-  delVdelBiasOmega_ += acceleration_H_biasOmega * dt;
++      dt * delVdelBiasOmega_ + 0.5 * dt * velocityIncrement_H_biasOmega;
++  delVdelBiasAcc_ += velocityIncrement_H_biasAcc;
++  delVdelBiasOmega_ += velocityIncrement_H_biasOmega;
++  delRdelBiasOmega_ =
++      stateTransition.topLeftCorner<3, 3>() * delRdelBiasOmega_ -
++      omegaJacobian.topRows<3>();
+ }
+ 
+ //------------------------------------------------------------------------------
+--- gtsam-no-tbb-4.3.0.orig/gtsam/navigation/ManifoldPreintegration.h
++++ gtsam-no-tbb-4.3.0/gtsam/navigation/ManifoldPreintegration.h
+@@ -125,13 +125,10 @@ public:
+                             OptionalJacobian<9, 3> G1 = {},
+                             OptionalJacobian<9, 3> G2 = {});
+ 
+-  /** Update accumulated bias Jacobians after applying one IMU increment. */
+-  virtual void updateBiasJacobians(const Rot3& oldRotation,
+-                                   const Vector3& bodyAcceleration,
+-                                   const Vector3& bodyOmega, double dt,
+-                                   const Matrix9& stateTransition,
+-                                   const Matrix93& accelerationJacobian,
+-                                   const Matrix93& omegaJacobian);
++  /// Accumulate bias derivatives using the sensor-frame step Jacobians.
++  void updateBiasJacobians(double dt, const Matrix9& stateTransition,
++                           const Matrix93& accelerationJacobian,
++                           const Matrix93& omegaJacobian);
+ 
+  private:
+ #if GTSAM_ENABLE_BOOST_SERIALIZATION
 --- gtsam-no-tbb-4.3.0.orig/gtsam/navigation/NavState.h
 +++ gtsam-no-tbb-4.3.0/gtsam/navigation/NavState.h
 @@ -225,6 +225,14 @@ public:
@@ -83572,7 +84130,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  #if GTSAM_ENABLE_BOOST_SERIALIZATION  ///
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam/navigation/NhcFactor.cpp
-@@ -0,0 +1,134 @@
+@@ -0,0 +1,152 @@
 +/* ----------------------------------------------------------------------------
 +
 + * GTSAM Copyright 2010, Georgia Tech Research Corporation,
@@ -83593,6 +84151,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +
 +#include <gtsam/navigation/NhcFactor.h>
 +
++#include <cmath>
 +#include <iostream>
 +
 +namespace gtsam {
@@ -83670,13 +84229,15 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +
 +/* ************************************************************************* */
 +NhcFactorCalib::NhcFactorCalib(Key poseKey, Key velocityKey,
-+                               Key mountRotationKey,
++                               Key mountPitchYawCorrectionKey,
 +                               const Vector3& angularVelocity,
 +                               const Vector3& leverArm,
-+                               const SharedNoiseModel& model)
-+    : Base(model, poseKey, velocityKey, mountRotationKey),
++                               const SharedNoiseModel& model,
++                               const Rot3& mountRotation)
++    : Base(model, poseKey, velocityKey, mountPitchYawCorrectionKey),
 +      angularVelocity_(angularVelocity),
-+      leverArm_(leverArm) {}
++      leverArm_(leverArm),
++      mountRotation_(mountRotation) {}
 +
 +void NhcFactorCalib::print(const std::string& s,
 +                           const KeyFormatter& keyFormatter) const {
@@ -83685,6 +84246,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +            << keyFormatter(key<3>()) << ")\n";
 +  std::cout << "  angularVelocity: " << angularVelocity_.transpose() << "\n";
 +  std::cout << "  leverArm:        " << leverArm_.transpose() << "\n";
++  mountRotation_.print("  mountRotation: ");
 +  if (noiseModel_) noiseModel_->print("  noise model: ");
 +}
 +
@@ -83693,23 +84255,37 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  return other != nullptr && Base::equals(*other, tol) &&
 +         traits<Vector3>::Equals(angularVelocity_, other->angularVelocity_,
 +                                 tol) &&
-+         traits<Vector3>::Equals(leverArm_, other->leverArm_, tol);
++         traits<Vector3>::Equals(leverArm_, other->leverArm_, tol) &&
++         mountRotation_.equals(other->mountRotation_, tol);
 +}
 +
-+Vector NhcFactorCalib::evaluateError(const Pose3& pose, const Vector3& velocity,
-+                                     const Rot3& mountRotation,
-+                                     OptionalMatrixType H_pose,
-+                                     OptionalMatrixType H_velocity,
-+                                     OptionalMatrixType H_mountRotation) const {
-+  return lateralVerticalVelocity(pose, velocity, mountRotation,
-+                                 angularVelocity_, leverArm_, H_pose,
-+                                 H_velocity, H_mountRotation);
++Vector NhcFactorCalib::evaluateError(
++    const Pose3& pose, const Vector3& velocity,
++    const Vector2& mountPitchYawCorrection, OptionalMatrixType H_pose,
++    OptionalMatrixType H_velocity,
++    OptionalMatrixType H_mountPitchYawCorrection) const {
++  const Rot3 bRv = MountRotation(mountPitchYawCorrection, mountRotation_);
++  Matrix H_mount;
++  const Vector2 error = lateralVerticalVelocity(
++      pose, velocity, bRv, angularVelocity_, leverArm_, H_pose, H_velocity,
++      H_mountPitchYawCorrection ? &H_mount : nullptr);
++  if (H_mountPitchYawCorrection) {
++    // Right-perturbation Jacobian of mountRotation * Rz(yaw) * Ry(pitch)
++    // w.r.t. [pitch, yaw]: [e_y, Ry(pitch)^T * e_z].
++    const double pitch = mountPitchYawCorrection[0];
++    Matrix32 J_mount;
++    J_mount << 0.0, -std::sin(pitch),
++               1.0,  0.0,
++               0.0,  std::cos(pitch);
++    *H_mountPitchYawCorrection = H_mount * J_mount;
++  }
++  return error;
 +}
 +
 +}  // namespace gtsam
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam/navigation/NhcFactor.h
-@@ -0,0 +1,243 @@
+@@ -0,0 +1,276 @@
 +/* ----------------------------------------------------------------------------
 +
 + * GTSAM Copyright 2010, Georgia Tech Research Corporation,
@@ -83849,39 +84425,49 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +struct traits<NhcFactor> : public Testable<NhcFactor> {};
 +
 +/**
-+ * Non-holonomic constraint factor that also estimates the mounting rotation.
++ * Non-holonomic constraint factor that also estimates a 2-DoF mounting
++ * correction.
 + *
-+ * Uses the same error model as NhcFactor, but the vehicle-to-body rotation bRv
-+ * is an estimated Rot3 variable. It is typically shared by all factors along a
-+ * trajectory and anchored by a loose prior, which supports online calibration
-+ * of an arbitrarily mounted sensor: a misaligned mounting makes forward motion
-+ * appear as lateral or vertical velocity.
++ * Uses the same error model as NhcFactor, with the vehicle-to-body rotation
++ * parameterized as a fixed reference rotation mountRotation (default identity)
++ * composed with a local 2-vector correction m = [pitch, yaw]^T [rad] (roll
++ * fixed to zero):
++ *   bRv(m) = mountRotation * Rz(yaw) * Ry(pitch)
++ *          = mountRotation * Rot3::Ypr(yaw, pitch, 0.0).
 + *
-+ * Only the pitch and yaw of bRv are observable, scaled by the forward speed.
-+ * Rotation about the vehicle's forward axis (roll) is never observable from
-+ * the NHC alone: whenever the constraint holds, the reference-point velocity
-+ * points along that axis and is unchanged by the rotation. Constrain the roll
-+ * with a tight prior or another sensor. Mounting pitch and yaw are also
-+ * correlated with errors in the body attitude, so the attitude must be
-+ * observable from other measurements.
++ * Roll about the vehicle's forward axis is unobservable from NHC alone. Keeping
++ * any large/coarse mounting orientation (e.g. 90/180-deg mounting) in
++ * mountRotation and estimating only a local [pitch, yaw] correction initialized
++ * near [0, 0] removes that gauge freedom while preserving lateral/vertical axes
++ * (supporting anisotropic noise) and standard PriorFactor<Vector2> /
++ * BetweenFactor<Vector2>. At a solution with nonzero forward speed, yaw
++ * sensitivity is proportional to cos(pitch) and vanishes at a +/-90-deg
++ * correction pitch. Mounting pitch and yaw also remain correlated with errors
++ * in the body attitude, so other measurements must still constrain the body
++ * attitude.
 + *
-+ * The NHC also cannot tell the vehicle's forward axis from its backward axis:
-+ * a mounting rotated by pi about the vehicle's vertical or lateral axis, which
-+ * flips the forward axis, gives exactly the same error. Besides the roll
-+ * ambiguity, the cost therefore has two minima, and the optimizer converges to
-+ * the one nearest the initial estimate. Initialize bRv within 90 degrees of the
-+ * true forward axis, or add a measurement of the signed forward speed, such as
-+ * wheel odometry.
++ * Under the forward/backward flip [-pitch, yaw + pi], the forward axis
++ * reverses and the lateral residual changes sign while the vertical residual is
++ * unchanged: both orientations give zero residual for ideal forward motion and
++ * identical squared cost for diagonal lateral/vertical noise (including unequal
++ * sigmas), though not in general for correlated (non-diagonal) noise.
++ * Initialize within 90 degrees of the true forward axis.
++ *
++ * Note: This 2-DoF Vector2 parameterization replaces the earlier 3-DoF Rot3
++ * calibration variable; the calibration key, its initial value, and any priors
++ * or between factors on that key must use Vector2 rather than Rot3, and
++ * previously serialized Rot3 archives are not compatible.
 + *
 + * @ingroup navigation
 + */
 +class GTSAM_EXPORT NhcFactorCalib
-+    : public NoiseModelFactorN<Pose3, Vector3, Rot3> {
++    : public NoiseModelFactorN<Pose3, Vector3, Vector2> {
 + private:
-+  typedef NoiseModelFactorN<Pose3, Vector3, Rot3> Base;
++  typedef NoiseModelFactorN<Pose3, Vector3, Vector2> Base;
 +
 +  Vector3 angularVelocity_;  ///< body-frame angular velocity [rad/s]
 +  Vector3 leverArm_;         ///< body origin -> vehicle reference point [m]
++  Rot3 mountRotation_;       ///< fixed reference vehicle-to-body rotation
 +
 + public:
 +  using Base::evaluateError;
@@ -83896,20 +84482,39 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  ~NhcFactorCalib() override = default;
 +
 +  /**
-+   * Construct an NhcFactorCalib with an estimated mounting rotation.
++   * Construct an NhcFactorCalib with an estimated [pitch, yaw] correction.
 +   *
-+   * @param poseKey          key of the body pose wTb.
-+   * @param velocityKey      key of the world-frame velocity.
-+   * @param mountRotationKey key of the vehicle-to-body rotation bRv.
-+   * @param angularVelocity  bias-corrected body-frame angular velocity [rad/s].
-+   * @param leverArm         body origin to vehicle reference point [m], body
-+   *                         frame.
-+   * @param model            2-D noise model (lateral, vertical) in the vehicle
-+   *                         frame.
++   * @param poseKey                    key of the body pose wTb.
++   * @param velocityKey                key of the world-frame velocity.
++   * @param mountPitchYawCorrectionKey key of the Vector2 mounting correction
++   *                                   [pitch, yaw] [rad].
++   * @param angularVelocity            bias-corrected body-frame angular
++   *                                   velocity [rad/s].
++   * @param leverArm                   body origin to vehicle reference point
++   *                                   [m], body frame.
++   * @param model                      2-D noise model (lateral, vertical) in
++   *                                   the vehicle frame.
++   * @param mountRotation              fixed reference vehicle-to-body rotation;
++   *                                   total rotation is
++   *                                   mountRotation * Rz(yaw) * Ry(pitch).
 +   */
-+  NhcFactorCalib(Key poseKey, Key velocityKey, Key mountRotationKey,
++  NhcFactorCalib(Key poseKey, Key velocityKey, Key mountPitchYawCorrectionKey,
 +                 const Vector3& angularVelocity, const Vector3& leverArm,
-+                 const SharedNoiseModel& model);
++                 const SharedNoiseModel& model,
++                 const Rot3& mountRotation = Rot3());
++
++  /// Compose mountRotation with [pitch, yaw] [rad] correction:
++  ///   mountRotation * Rz(yaw) * Ry(pitch).
++  static Rot3 MountRotation(const Vector2& mountPitchYawCorrection,
++                            const Rot3& mountRotation) {
++    return mountRotation.compose(
++        Rot3::Ypr(mountPitchYawCorrection.y(), mountPitchYawCorrection.x(),
++                  0.0));
++  }
++  static Rot3 MountRotation(const Vector2& mountPitchYawCorrection) {
++    return Rot3::Ypr(mountPitchYawCorrection.y(), mountPitchYawCorrection.x(),
++                     0.0);
++  }
 +
 +  /// @return a deep copy of this factor
 +  gtsam::NonlinearFactor::shared_ptr clone() const override {
@@ -83927,14 +84532,17 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +
 +  /// Return the lateral and vertical velocity of the vehicle reference point.
 +  Vector evaluateError(const Pose3& pose, const Vector3& velocity,
-+                       const Rot3& mountRotation, OptionalMatrixType H_pose,
++                       const Vector2& mountPitchYawCorrection,
++                       OptionalMatrixType H_pose,
 +                       OptionalMatrixType H_velocity,
-+                       OptionalMatrixType H_mountRotation) const override;
++                       OptionalMatrixType H_mountPitchYawCorrection) const override;
 +
 +  /// Body-frame angular velocity [rad/s].
 +  const Vector3& angularVelocity() const { return angularVelocity_; }
 +  /// Body origin to vehicle reference point [m].
 +  const Vector3& leverArm() const { return leverArm_; }
++  /// Fixed reference vehicle-to-body rotation.
++  const Rot3& mountRotation() const { return mountRotation_; }
 +
 + private:
 +#if GTSAM_ENABLE_BOOST_SERIALIZATION
@@ -83944,6 +84552,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    ar& BOOST_SERIALIZATION_BASE_OBJECT_NVP(Base);
 +    ar& BOOST_SERIALIZATION_NVP(angularVelocity_);
 +    ar& BOOST_SERIALIZATION_NVP(leverArm_);
++    ar& BOOST_SERIALIZATION_NVP(mountRotation_);
 +  }
 +#endif
 +};
@@ -86821,7 +87430,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
  #include <gtsam/navigation/BarometricFactor.h>
  virtual class BarometricFactor : gtsam::NoiseModelFactor {
-@@ -1354,226 +894,44 @@ class ScenarioRunner {
+@@ -1354,226 +894,57 @@ class ScenarioRunner {
    gtsam::Matrix6 estimateNoiseCovariance(size_t N = 1000) const;
  };
  
@@ -86909,7 +87518,19 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -  // Constructors
 -  AbcEquivariantFilter();
 -  AbcEquivariantFilter(const gtsam::Matrix6& Sigma0);
--
++virtual class NhcFactorCalib : gtsam::NoiseModelFactor {
++  NhcFactorCalib(gtsam::Key poseKey, gtsam::Key velocityKey,
++                 gtsam::Key mountPitchYawCorrectionKey,
++                 const gtsam::Vector3& angularVelocity,
++                 const gtsam::Vector3& leverArm,
++                 const gtsam::noiseModel::Base* model);
++  NhcFactorCalib(gtsam::Key poseKey, gtsam::Key velocityKey,
++                 gtsam::Key mountPitchYawCorrectionKey,
++                 const gtsam::Vector3& angularVelocity,
++                 const gtsam::Vector3& leverArm,
++                 const gtsam::noiseModel::Base* model,
++                 const gtsam::Rot3& mountRotation);
+ 
 -  // Predict and update methods
 -  void predict(const gtsam::Vector3& omega, const gtsam::Matrix6& inputCovariance, double dt);
 -  void update(const gtsam::Unit3& y, const gtsam::Unit3& d, const gtsam::Matrix3& R, int cal_idx);
@@ -86927,12 +87548,11 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -  // Constructors
 -  NavStateImuEKF(const gtsam::NavState& X0, const gtsam::Matrix9& P0,
 -                 const gtsam::PreintegrationParams* params);
-+virtual class NhcFactorCalib : gtsam::NoiseModelFactor {
-+  NhcFactorCalib(gtsam::Key poseKey, gtsam::Key velocityKey,
-+                 gtsam::Key mountRotationKey,
-+                 const gtsam::Vector3& angularVelocity,
-+                 const gtsam::Vector3& leverArm,
-+                 const gtsam::noiseModel::Base* model);
++  static gtsam::Rot3 MountRotation(
++      const gtsam::Vector2& mountPitchYawCorrection);
++  static gtsam::Rot3 MountRotation(
++      const gtsam::Vector2& mountPitchYawCorrection,
++      const gtsam::Rot3& mountRotation);
  
 -  // Accessors
 -  const gtsam::Matrix9& processNoise() const;
@@ -86953,11 +87573,12 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -               const gtsam::Vector3& f_b, double dt);
 -};
 +  // Standard Interface
-+  gtsam::Vector evaluateError(const gtsam::Pose3& pose,
-+                              const gtsam::Vector3& velocity,
-+                              const gtsam::Rot3& mountRotation) const;
++  gtsam::Vector evaluateError(
++      const gtsam::Pose3& pose, const gtsam::Vector3& velocity,
++      const gtsam::Vector2& mountPitchYawCorrection) const;
 +  const gtsam::Vector3& angularVelocity() const;
 +  const gtsam::Vector3& leverArm() const;
++  const gtsam::Rot3& mountRotation() const;
  
 -#include <gtsam/navigation/Gal3ImuEKF.h>
 -class Gal3ImuEKF : gtsam::InvariantEKF<gtsam::Gal3> {
@@ -87351,7 +87972,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}  // namespace gtsam
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam/navigation/navigation_gnss.i
-@@ -0,0 +1,726 @@
+@@ -0,0 +1,742 @@
 +//*************************************************************************
 +// navigation_gnss: GNSS factors and ambiguity resolution, kept separate from
 +// navigation.i to reduce wrapper compile time and build memory.
@@ -88077,10 +88698,26 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  void print(string s = "") const;
 +};
 +
++class GnssPartialAmbiguityResult {
++  GnssPartialAmbiguityResult();
++  bool fixed;
++  size_t numFixed;
++  size_t numTotal;
++  gtsam::Vector fixedZ;
++  gtsam::Matrix zTransform;
++  gtsam::Vector targetState;
++  gtsam::Matrix targetCovariance;
++  double successRate;
++  double squaredDistance;
++  double secondSquaredDistance;
++  double ratio() const;
++  void print(string s = "") const;
++};
++
 +}  // namespace gtsam
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam/navigation/navigation_gnss_ambiguity.i
-@@ -0,0 +1,55 @@
+@@ -0,0 +1,77 @@
 +//*************************************************************************
 +// navigation_gnss_ambiguity: AmbiguityGraph and hybrid ambiguity resolution.
 +// Kept separate from navigation_gnss.i so Python can expose resolveHybrid
@@ -88097,6 +88734,18 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +#include <gtsam/navigation/AmbiguityGraph.h>
 +#include <gtsam/nonlinear/ISAM2.h>
 +#include <gtsam/nonlinear/NonlinearFactorGraph.h>
++
++class GnssPartialAmbiguityParams {
++  GnssPartialAmbiguityParams();
++  GnssPartialAmbiguityParams(
++      double minSuccessRate, double ratioThreshold = 3.0, size_t minFixed = 4,
++      gtsam::LatticeReduction reduction = gtsam::LatticeReduction::MLAMBDA);
++  double minSuccessRate;
++  double ratioThreshold;
++  size_t minFixed;
++  gtsam::LatticeReduction reduction;
++  void print(string s = "") const;
++};
 +
 +class GnssHybridAmbiguityResult {
 +  GnssHybridAmbiguityResult();
@@ -88133,6 +88782,16 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +      const gtsam::ISAM2& isam, const gtsam::Values& floatValues,
 +      const gtsam::KeyVector& targetKeys, size_t kBest = 25,
 +      gtsam::LatticeReduction reduction = gtsam::LatticeReduction::LLL) const;
++  gtsam::GnssPartialAmbiguityResult resolvePartial(
++      const gtsam::NonlinearFactorGraph& graph, const gtsam::Values& floatValues,
++      const gtsam::KeyVector& targetKeys,
++      const gtsam::GnssPartialAmbiguityParams& params =
++          gtsam::GnssPartialAmbiguityParams()) const;
++  gtsam::GnssPartialAmbiguityResult resolvePartial(
++      const gtsam::ISAM2& isam, const gtsam::Values& floatValues,
++      const gtsam::KeyVector& targetKeys,
++      const gtsam::GnssPartialAmbiguityParams& params =
++          gtsam::GnssPartialAmbiguityParams()) const;
 +};
 +
 +}  // namespace gtsam
@@ -88203,7 +88862,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    EXPECT(assert_equal(deltaRij, Rot3(actualPim.deltaRij()), 1e-6));
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam/navigation/tests/testAmbiguityGraph.cpp
-@@ -0,0 +1,704 @@
+@@ -0,0 +1,884 @@
 +/* ----------------------------------------------------------------------------
 +
 + * GTSAM Copyright 2010, Georgia Tech Research Corporation,
@@ -88901,6 +89560,186 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  const GnssHybridAmbiguityResult dfHybIsam =
 +      dualFreqGraph.resolveHybrid(dfIsam, dfIsamEst, crossFreqTargets, 4);
 +  EXPECT(assert_equal(dfHybBatch.bieState(), dfHybIsam.bieState(), 1e-9));
++}
++
++/* ************************************************************************* */
++// Verify Z-space PAR full parity, weak-component dropping, and custom FFRT callback.
++TEST(AmbiguityGraph, ResolvePartialFullParityAndDropsWeak) {
++  // 2 receivers x 5 satellites -> 4 fundamental DD cycles (n = 4).
++  const std::vector<AmbiguityEdge> edges = {
++      AmbiguityEdge(0, 0, 0, N(0)),  AmbiguityEdge(0, 1, 0, N(1)),
++      AmbiguityEdge(0, 2, 0, N(2)),  AmbiguityEdge(0, 3, 0, N(3)),
++      AmbiguityEdge(0, 4, 0, N(4)),  AmbiguityEdge(1, 0, 0, N(10)),
++      AmbiguityEdge(1, 1, 0, N(11)), AmbiguityEdge(1, 2, 0, N(12)),
++      AmbiguityEdge(1, 3, 0, N(13)), AmbiguityEdge(1, 4, 0, N(14)),
++  };
++  const AmbiguityGraph ambGraph(edges);
++  EXPECT_LONGS_EQUAL(4, ambGraph.cycleBasis().rows());
++
++  // Build a linear Gaussian graph coupling X(0) (Point3) with the 4 DD cycles:
++  //   Cycle 0..2 are tight (sigma = 0.05), Cycle 3 is weak (sigma = 2.0).
++  const Point3 xTrue(10.0, -5.0, 2.0);
++  const Vector4 uTrue(3.0, -2.0, 5.0, 1.0);
++
++  auto buildGraph = [&](double weakCycleSigma, double weakCycleNoise,
++                        NonlinearFactorGraph& fg, Values& init) {
++    fg = ambGraph.cutSpaceFactors(1.0);
++    init.clear();
++    init.insert(X(0), Point3(10.005, -4.995, 2.005));
++    fg.emplace_shared<PriorFactor<Point3>>(
++        X(0), Point3(10.005, -4.995, 2.005),
++        noiseModel::Isotropic::Sigma(3, 0.015));
++    Values zeros;
++    zeros.insert(X(0), Point3(0.0, 0.0, 0.0));
++    for (const auto& e : edges) {
++      init.insert(e.key, 0.0);
++      zeros.insert(e.key, 0.0);
++    }
++
++    // Add 4 synthetic linear carrier-phase observations:
++    //   e_k^T * x + lambda * (D_k * N) = e_k^T * xTrue + lambda * uTrue_k + noise
++    const double lam = 0.19;
++    const std::array<Vector3, 4> dirs = {
++        Vector3(1.0, 0.0, 0.2).normalized(),
++        Vector3(0.0, 1.0, 0.3).normalized(),
++        Vector3(-0.6, 0.4, 0.7).normalized(),
++        Vector3(0.5, -0.7, 0.5).normalized(),
++    };
++    const std::array<double, 4> uNoise = {0.02, -0.015, 0.01, weakCycleNoise};
++    const std::array<double, 4> cycleSigmas = {0.05, 0.05, 0.05,
++                                               weakCycleSigma};
++
++    for (size_t c = 0; c < 4; ++c) {
++      // Tie cycle c directly with a prior on D_c * N (via AmbiguityCutSpaceFactor
++      // is sum, so use a JacobianFactor in NonlinearFactorGraph via
++      // LinearContainerFactor for exact Gaussian linear observation).
++      const auto dRow = ambGraph.cycleBasis().row(static_cast<Eigen::Index>(c));
++      std::vector<std::pair<Key, Matrix>> terms;
++      terms.emplace_back(X(0), Matrix(dirs[c].transpose()));
++      for (size_t j = 0; j < edges.size(); ++j) {
++        const double coeff = dRow(static_cast<Eigen::Index>(j));
++        if (std::abs(coeff) > 0.5) {
++          terms.emplace_back(edges[j].key, Matrix11::Constant(lam * coeff));
++        }
++      }
++      const double obs =
++          dirs[c].dot(xTrue) + lam * (uTrue(static_cast<Eigen::Index>(c)) + uNoise[c]);
++      const Vector1 rhs(obs);
++      const auto noise = noiseModel::Isotropic::Sigma(1, lam * cycleSigmas[c]);
++      fg.emplace_shared<LinearContainerFactor>(
++          JacobianFactor(terms, rhs, noise), zeros);
++    }
++  };
++
++  // Case 1: All 4 cycles tight -> resolvePartial fixes all 4 and matches resolve().
++  {
++    NonlinearFactorGraph fg;
++    Values init;
++    buildGraph(0.05, 0.02, fg, init);
++    const Values batchEst = GaussNewtonOptimizer(fg, init).optimize();
++    ISAM2Params isamParams;
++    isamParams.factorization = ISAM2Params::QR;
++    ISAM2 isam(isamParams);
++    isam.update(fg, init);
++    const Values isamEst = isam.calculateEstimate();
++
++    const GnssAmbiguityResult fullMap =
++        ambGraph.resolve(fg, batchEst, {X(0)}, true, LatticeReduction::MLAMBDA);
++    const GnssPartialAmbiguityParams parParams(0.99, 2.0, 2,
++                                               LatticeReduction::MLAMBDA);
++    const GnssPartialAmbiguityResult parBatch =
++        ambGraph.resolvePartial(fg, batchEst, {X(0)}, parParams);
++    const GnssPartialAmbiguityResult parIsam =
++        ambGraph.resolvePartial(isam, isamEst, {X(0)}, parParams);
++
++    CHECK(parBatch.fixed);
++    EXPECT_LONGS_EQUAL(4, parBatch.numFixed);
++    EXPECT_LONGS_EQUAL(4, parBatch.numTotal);
++    EXPECT(parBatch.successRate >= 0.99);
++    EXPECT(assert_equal(fullMap.targetState, parBatch.targetState, 1e-8));
++    EXPECT(assert_equal(fullMap.targetCovariance, parBatch.targetCovariance,
++                        1e-8));
++    EXPECT(assert_equal(parBatch.targetState, parIsam.targetState, 1e-8));
++    EXPECT(assert_equal(parBatch.targetCovariance, parIsam.targetCovariance,
++                        1e-8));
++  }
++
++  // Case 2: 1 weak cycle (sigma = 2.0) -> full AR fails bootstrapped rate,
++  // Z-space PAR drops the weak component and fixes the 3 strong combinations.
++  {
++    NonlinearFactorGraph fg;
++    Values init;
++    buildGraph(2.0, 0.45, fg, init);
++    const Values batchEst = GaussNewtonOptimizer(fg, init).optimize();
++    ISAM2Params isamParams;
++    isamParams.factorization = ISAM2Params::QR;
++    ISAM2 isam(isamParams);
++    isam.update(fg, init);
++    const Values isamEst = isam.calculateEstimate();
++
++    const GnssPartialAmbiguityParams parParams(0.99, 2.0, 2,
++                                               LatticeReduction::MLAMBDA);
++    const GnssPartialAmbiguityResult parBatch =
++        ambGraph.resolvePartial(fg, batchEst, {X(0)}, parParams);
++    const GnssPartialAmbiguityResult parIsam =
++        ambGraph.resolvePartial(isam, isamEst, {X(0)}, parParams);
++
++    CHECK(parBatch.fixed);
++    EXPECT_LONGS_EQUAL(3, parBatch.numFixed);
++    EXPECT_LONGS_EQUAL(4, parBatch.numTotal);
++    EXPECT_LONGS_EQUAL(3, parBatch.fixedZ.size());
++    EXPECT_LONGS_EQUAL(3, parBatch.zTransform.rows());
++    EXPECT_LONGS_EQUAL(4, parBatch.zTransform.cols());
++    EXPECT(parBatch.successRate >= 0.99);
++    EXPECT(parBatch.ratio() >= 2.0);
++    // zTransform entries must be exact integers.
++    EXPECT(assert_equal(parBatch.zTransform,
++                        parBatch.zTransform.array().round().matrix(), 1e-12));
++    // Partial fix must strictly tighten covariance vs float.
++    const Matrix floatCov = isam.marginalCovariance(X(0));
++    EXPECT(parBatch.targetCovariance.trace() < floatCov.trace());
++    EXPECT(assert_equal(parBatch.targetState, parIsam.targetState, 1e-8));
++    EXPECT(assert_equal(parBatch.targetCovariance, parIsam.targetCovariance,
++                        1e-8));
++
++    // Parameter validation & unfixed fallback (minFixed > numTotal).
++    const GnssPartialAmbiguityParams tooMany(0.99, 2.0, 10);
++    const GnssPartialAmbiguityResult unfixed =
++        ambGraph.resolvePartial(fg, batchEst, {X(0)}, tooMany);
++    CHECK(!unfixed.fixed);
++    EXPECT_LONGS_EQUAL(0, unfixed.numFixed);
++    EXPECT(assert_equal(Vector3(batchEst.at<Point3>(X(0))), unfixed.targetState,
++                        1e-10));
++
++    CHECK_EXCEPTION(ambGraph.resolvePartial(
++                        fg, batchEst, {X(0)},
++                        GnssPartialAmbiguityParams(1.5, 2.0, 2)),
++                    std::invalid_argument);
++    CHECK_EXCEPTION(ambGraph.resolvePartial(
++                        fg, batchEst, {X(0)},
++                        GnssPartialAmbiguityParams(0.99, -1.0, 2)),
++                    std::invalid_argument);
++    CHECK_EXCEPTION(ambGraph.resolvePartial(
++                        fg, batchEst, {X(0)},
++                        GnssPartialAmbiguityParams(0.99, 2.0, 0)),
++                    std::invalid_argument);
++
++    // Custom ratioThresholdFn callback (e.g. external FFRT): reject m == 3 with
++    // a huge threshold, accept m == 2 with a relaxed threshold.
++    size_t callbackCalls = 0;
++    GnssPartialAmbiguityParams ffrtParams(
++        0.99, 3.0, 2, LatticeReduction::MLAMBDA,
++        [&](size_t numFixed, double successRate) -> double {
++          ++callbackCalls;
++          EXPECT(successRate >= 0.99);
++          return (numFixed >= 3) ? 1e12 : 1.5;
++        });
++    const GnssPartialAmbiguityResult ffrtRes =
++        ambGraph.resolvePartial(fg, batchEst, {X(0)}, ffrtParams);
++    CHECK(ffrtRes.fixed);
++    EXPECT_LONGS_EQUAL(2, ffrtRes.numFixed);
++    EXPECT_LONGS_EQUAL(2, callbackCalls);
++  }
 +}
 +
 +/* ************************************************************************* */
@@ -90232,6 +91071,55 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  //==============================================================================
  // Define simple dynamics and measurement for a 2x2 Matrix state
  namespace manifold_ekf_example {
+--- gtsam-no-tbb-4.3.0.orig/gtsam/navigation/tests/testManifoldPreintegration.cpp
++++ gtsam-no-tbb-4.3.0/gtsam/navigation/tests/testManifoldPreintegration.cpp
+@@ -19,6 +19,7 @@
+ #include <gtsam/base/MatrixConstants.h>
+ #include <gtsam/base/VectorConstants.h>
+ #include <gtsam/base/numericalDerivative.h>
++#include <gtsam/navigation/LieGroupPreintegration.h>
+ #include <gtsam/navigation/ManifoldPreintegration.h>
+ #include <gtsam/nonlinear/ExpressionFactor.h>
+ #include <gtsam/nonlinear/expressionTesting.h>
+@@ -80,6 +81,38 @@ TEST(ManifoldPreintegration, BiasCorrect
+ }
+ 
+ /* ************************************************************************* */
++// Perturb the sensor-frame bias before integration, not the correction itself.
++template <class PIM>
++bool sensorPoseBiasJacobianMatchesReintegration() {
++  const testing::SomeMeasurements measurements;
++  const Bias biasHat(Vector3(0.02, -0.01, 0.03), Vector3(0.01, 0.02, -0.01));
++  auto params = testing::Params();
++  params->body_P_sensor =
++      Pose3(Rot3::RzRyRx(0.3, -0.2, 0.4), Vector3(0.25, -0.1, 0.15));
++  PIM nominal(params, biasHat);
++  testing::integrateMeasurements(measurements, &nominal);
++  Matrix96 actual;
++  nominal.biasCorrectedDelta(biasHat, actual);
++
++  auto reintegrate = [&](const Bias& bias) {
++    PIM pim(params, bias);
++    testing::integrateMeasurements(measurements, &pim);
++    Vector9 delta;
++    delta << Rot3::Logmap(pim.deltaRij()), pim.deltaPij(), pim.deltaVij();
++    return delta;
++  };
++  const Matrix96 expected =
++      numericalDerivative11<Vector9, Bias>(reintegrate, biasHat);
++  return assert_equal(expected, actual, 1e-7);
++}
++
++// Bias Jacobians of a rotated, offset IMU match numerical reintegration.
++TEST(ManifoldPreintegration, SensorPoseBiasJacobianMatchesReintegration) {
++  EXPECT(sensorPoseBiasJacobianMatchesReintegration<ManifoldPreintegration>());
++  EXPECT(sensorPoseBiasJacobianMatchesReintegration<LieGroupPreintegration>());
++}
++
++/* ************************************************************************* */
+ TEST(ManifoldPreintegration, CompareWithPreintegratedRotation) {
+   // Create a PreintegratedRotation object
+   auto p = std::make_shared<PreintegratedRotationParams>();
 --- gtsam-no-tbb-4.3.0.orig/gtsam/navigation/tests/testNavState.cpp
 +++ gtsam-no-tbb-4.3.0/gtsam/navigation/tests/testNavState.cpp
 @@ -823,7 +823,7 @@ TEST(NavState, ExpmapsGaloreFull) {
@@ -90245,7 +91133,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      EXPECT(assert_equal(expm<NavState>(txi, 30), actual, 1e-6));
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam/navigation/tests/testNhcFactor.cpp
-@@ -0,0 +1,271 @@
+@@ -0,0 +1,277 @@
 +/* ----------------------------------------------------------------------------
 +
 + * GTSAM Copyright 2010, Georgia Tech Research Corporation,
@@ -90314,41 +91202,50 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  EXPECT_CORRECT_FACTOR_JACOBIANS(factor, values, 1e-5, 1e-5);
 +}
 +
-+// Analytic Jacobians of NhcFactorCalib match numerical derivatives.
++// Analytic Jacobians of NhcFactorCalib match numerical derivatives (both
++// default identity and non-trivial reference mountRotation).
 +TEST(NhcFactorCalib, Jacobians) {
++  const Vector2 mountAngles(-0.01, 0.03);  // [pitch, yaw]
 +  const NhcFactorCalib factor(X(0), V(0), M(0), kAngularVelocity, kLeverArm,
 +                              kModel);
 +  Values values;
 +  values.insert(X(0), kPose);
 +  values.insert(V(0), kVelocity);
-+  values.insert(M(0), kMountRotation);
++  values.insert(M(0), mountAngles);
 +  EXPECT_CORRECT_FACTOR_JACOBIANS(factor, values, 1e-5, 1e-5);
++
++  const Rot3 rolledBase = Rot3::Rx(M_PI / 2.0) * Rot3::RzRyRx(0.05, -0.04, 0.03);
++  const NhcFactorCalib rolledFactor(X(0), V(0), M(0), kAngularVelocity,
++                                    kLeverArm, kModel, rolledBase);
++  EXPECT_CORRECT_FACTOR_JACOBIANS(rolledFactor, values, 1e-5, 1e-5);
 +}
 +
 +// NhcFactor with a fixed mounting rotation gives the same error as
-+// NhcFactorCalib evaluated at that rotation.
++// NhcFactorCalib evaluated at the corresponding [pitch, yaw] correction.
 +TEST(NhcFactor, MatchesCalibAtFixedMounting) {
++  const Vector2 mountAngles(-0.01, 0.03);  // [pitch, yaw]
++  const Rot3 baseMount = Rot3::Rx(M_PI / 2.0);
++  const Rot3 totalMount = NhcFactorCalib::MountRotation(mountAngles, baseMount);
 +  const NhcFactor fixedFactor(X(0), V(0), kAngularVelocity, kLeverArm, kModel,
-+                              kMountRotation);
++                              totalMount);
 +  const NhcFactorCalib calibFactor(X(0), V(0), M(0), kAngularVelocity,
-+                                   kLeverArm, kModel);
++                                   kLeverArm, kModel, baseMount);
 +  EXPECT(assert_equal(fixedFactor.evaluateError(kPose, kVelocity),
-+                      calibFactor.evaluateError(kPose, kVelocity,
-+                                                kMountRotation),
++                      calibFactor.evaluateError(kPose, kVelocity, mountAngles),
 +                      1e-12));
 +}
 +
-+// When the constraint holds, rotation of the mounting about the forward axis
-+// (roll) does not change the error, so that Jacobian column vanishes.
-+TEST(NhcFactorCalib, ForwardAxisUnobservable) {
++// With non-zero forward speed, both mounting angles [pitch, yaw] are
++// observable: the 2x2 mounting Jacobian has full rank.
++TEST(NhcFactorCalib, MountJacobianFullRank) {
 +  const NhcFactorCalib factor(X(0), V(0), M(0), Vector3::Zero(),
 +                              Vector3::Zero(), kModel);
 +  const Vector3 forwardVelocity = kPose.rotation().rotate(Vector3(7.0, 0, 0));
-+  Matrix H_pose, H_velocity, H_mountRotation;
-+  factor.evaluateError(kPose, forwardVelocity, Rot3(), H_pose, H_velocity,
-+                       H_mountRotation);
-+  EXPECT(assert_equal(Vector(Vector2::Zero()), Vector(H_mountRotation.col(0)),
-+                      1e-9));
++  Matrix H_pose, H_velocity, H_mountAngles;
++  factor.evaluateError(kPose, forwardVelocity, Vector2::Zero(), H_pose,
++                       H_velocity, H_mountAngles);
++  EXPECT(assert_equal(Matrix((Matrix22() << 0.0, -7.0, 7.0, 0.0).finished()),
++                      H_mountAngles, 1e-9));
 +}
 +
 +}  // namespace generic_state
@@ -90437,16 +91334,16 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +                      result.at<Vector3>(V(0)), 1e-4));
 +}
 +
-+// Epochs at several headings recover the yaw of the mounting rotation.
-+TEST(NhcFactorCalib, RecoverMountRotation) {
++// Epochs at several headings recover the mounting [pitch, yaw] without any
++// prior on the mounting angles (no unobservable roll DoF).
++TEST(NhcFactorCalib, RecoverMountAngles) {
 +  const double speed = 4.0;
-+  const Rot3 trueMountRotation = Rot3::Yaw(0.08);
++  const Vector2 trueMountAngles(-0.05, 0.08);
++  const Rot3 trueMountRotation = NhcFactorCalib::MountRotation(trueMountAngles);
 +
 +  NonlinearFactorGraph graph;
 +  Values initial;
-+  initial.insert(M(0), Rot3());
-+  // A loose prior keeps the unobservable roll finite.
-+  graph.addPrior(M(0), Rot3(), noiseModel::Isotropic::Sigma(3, 1.0));
++  initial.insert(M(0), Vector2(0.0, 0.0));
 +
 +  const double headings[] = {0.0, 0.5, 1.0, -0.7, 2.0};
 +  for (size_t i = 0; i < 5; ++i) {
@@ -90458,22 +91355,22 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    graph.addPrior(V(i), worldVelocity, noiseModel::Isotropic::Sigma(3, 1e-6));
 +    graph.emplace_shared<NhcFactorCalib>(
 +        X(i), V(i), M(0), Vector3::Zero(), Vector3::Zero(),
-+        noiseModel::Isotropic::Sigma(2, 1e-2));
++        noiseModel::Diagonal::Sigmas(Vector2(0.03, 0.02)));
 +    initial.insert(X(i), pose);
 +    initial.insert(V(i), worldVelocity);
 +  }
 +
 +  const Values result = LevenbergMarquardtOptimizer(graph, initial).optimize();
-+  EXPECT_DOUBLES_EQUAL(trueMountRotation.yaw(), result.at<Rot3>(M(0)).yaw(),
-+                       1e-3);
++  EXPECT(assert_equal(trueMountAngles, result.at<Vector2>(M(0)), 1e-3));
 +}
 +
 +// A mounting that differs in both pitch and yaw has its forward axis recovered.
-+// Rotating the initial estimate by pi in yaw converges to the flipped forward
-+// axis instead, since the NHC cannot tell forward from backward.
++// Initializing rotated by pi in yaw converges to the flipped forward axis
++// [-pitch, yaw + pi], since the NHC cannot tell forward from backward.
 +TEST(NhcFactorCalib, RecoverPitchAndYawMountingUpToForwardSign) {
 +  const double speed = 4.0;
-+  const Rot3 trueMountRotation = Rot3::Ypr(0.08, -0.05, 0.0);
++  const Vector2 trueMountAngles(-0.05, 0.08);
++  const Rot3 trueMountRotation = NhcFactorCalib::MountRotation(trueMountAngles);
 +  const Unit3 trueForwardAxis(trueMountRotation.rotate(Vector3::UnitX()));
 +
 +  NonlinearFactorGraph graph;
@@ -90492,22 +91389,19 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    initial.insert(V(i), worldVelocity);
 +  }
 +
-+  // Returns the estimated forward axis bRv * e_x from an initial mounting,
-+  // anchored by a loose prior that keeps the unobservable roll finite.
-+  const auto estimatedForwardAxis = [&](const Rot3& initialMountRotation) {
-+    NonlinearFactorGraph anchoredGraph = graph;
-+    anchoredGraph.addPrior(M(0), initialMountRotation,
-+                           noiseModel::Isotropic::Sigma(3, 1.0));
++  const auto estimatedForwardAxis = [&](const Vector2& initialMountAngles) {
 +    Values values = initial;
-+    values.insert(M(0), initialMountRotation);
++    values.insert(M(0), initialMountAngles);
 +    const Values result =
-+        LevenbergMarquardtOptimizer(anchoredGraph, values).optimize();
-+    return Unit3(result.at<Rot3>(M(0)).rotate(Vector3::UnitX()));
++        LevenbergMarquardtOptimizer(graph, values).optimize();
++    const Rot3 estRot = NhcFactorCalib::MountRotation(result.at<Vector2>(M(0)));
++    return Unit3(estRot.rotate(Vector3::UnitX()));
 +  };
 +
-+  EXPECT(assert_equal(trueForwardAxis, estimatedForwardAxis(Rot3()), 1e-3));
++  EXPECT(assert_equal(trueForwardAxis, estimatedForwardAxis(Vector2(0.0, 0.0)),
++                      1e-3));
 +  EXPECT(assert_equal(Unit3(-trueForwardAxis.unitVector()),
-+                      estimatedForwardAxis(Rot3::Yaw(M_PI)), 1e-3));
++                      estimatedForwardAxis(Vector2(0.0, M_PI)), 1e-3));
 +}
 +
 +}  // namespace optimization
@@ -91144,11 +92038,11 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}
 +
 +/* ************************************************************************* */
-+// Round-trips an NhcFactorCalib.
++// Round-trips an NhcFactorCalib, including its reference mounting rotation.
 +TEST(NhcFactorCalib, Serialization) {
 +  SharedNoiseModel model = noiseModel::Isotropic::Sigma(2, 0.25);
 +  NhcFactorCalib f(0, 1, 2, Vector3(0.01, -0.02, 0.05), Vector3(-1.3, 0.1, 0.2),
-+                   model);
++                   model, Rot3::Rx(M_PI / 2.0));
 +  EXPECT(equalsObj(f));
 +  EXPECT(equalsXML(f));
 +  EXPECT(equalsBinary(f));
@@ -150549,7 +151443,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/matlab/ambiguity_graph.i
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,64 @@
 +/* ----------------------------------------------------------------------------
 + * GTSAM Copyright 2010-2026, Georgia Tech Research Corporation,
 + * Atlanta, Georgia 30332-0415
@@ -150570,7 +151464,19 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +#include <gtsam/nonlinear/ISAM2.h>
 +#include <gtsam/nonlinear/NonlinearFactorGraph.h>
 +
-+enum class LatticeReduction { None, LLL, KZ };
++enum class LatticeReduction { None, LLL, KZ, MLAMBDA };
++
++class GnssPartialAmbiguityParams {
++  GnssPartialAmbiguityParams();
++  GnssPartialAmbiguityParams(
++      double minSuccessRate, double ratioThreshold = 3.0, size_t minFixed = 4,
++      gtsam::LatticeReduction reduction = gtsam::LatticeReduction::MLAMBDA);
++  double minSuccessRate;
++  double ratioThreshold;
++  size_t minFixed;
++  gtsam::LatticeReduction reduction;
++  void print(string s = "") const;
++};
 +
 +class AmbiguityGraph {
 +  AmbiguityGraph();
@@ -150589,6 +151495,16 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +      const gtsam::ISAM2& isam, const gtsam::Values& floatValues,
 +      const gtsam::KeyVector& targetKeys, bool computeSecondBest = false,
 +      gtsam::LatticeReduction reduction = gtsam::LatticeReduction::LLL) const;
++  gtsam::GnssPartialAmbiguityResult resolvePartial(
++      const gtsam::NonlinearFactorGraph& graph, const gtsam::Values& floatValues,
++      const gtsam::KeyVector& targetKeys,
++      const gtsam::GnssPartialAmbiguityParams& params =
++          gtsam::GnssPartialAmbiguityParams()) const;
++  gtsam::GnssPartialAmbiguityResult resolvePartial(
++      const gtsam::ISAM2& isam, const gtsam::Values& floatValues,
++      const gtsam::KeyVector& targetKeys,
++      const gtsam::GnssPartialAmbiguityParams& params =
++          gtsam::GnssPartialAmbiguityParams()) const;
 +};
 +
 +}  // namespace gtsam
@@ -150628,7 +151544,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  X = simulate_car();
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/matlab/gtsam_tests/testAmbiguityGraph.m
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,101 @@
 +% MATLAB AmbiguityGraph construction, container proxies, high-valued keys,
 +% result lifetimes, and default/explicit LatticeReduction in both overloads.
 +function testAmbiguityGraph
@@ -150701,6 +151617,29 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +assert(abs(resBatchKZ.targetState(1) - 0.12) < 1e-12);
 +assert(isfinite(resIsamLLL.secondSquaredDistance));
 +assert(abs(resIsamLLL.targetState(1) - 0.12) < 1e-12);
++
++% GnssPartialAmbiguityParams LatticeReduction enum read/construct/assign and
++% both resolvePartial overloads (batch and ISAM2).
++parDefault = gtsam.GnssPartialAmbiguityParams();
++assert(parDefault.minFixed == 4);
++assert(parDefault.reduction == gtsam.LatticeReduction.MLAMBDA);
++
++parParams = gtsam.GnssPartialAmbiguityParams(0.0, 0.0, 1, gtsam.LatticeReduction.LLL);
++assert(parParams.reduction == gtsam.LatticeReduction.LLL);
++parParams.reduction = gtsam.LatticeReduction.MLAMBDA;
++assert(parParams.reduction == gtsam.LatticeReduction.MLAMBDA);
++
++parBatch = ambGraph.resolvePartial(graph, batchEst, targetKeys, parParams);
++parIsam = ambGraph.resolvePartial(isam, isamEst, targetKeys, parParams);
++assert(parBatch.fixed);
++assert(parBatch.numFixed == 1);
++assert(parBatch.numTotal == 1);
++assert(abs(parBatch.targetState(1) - 0.12) < 1e-12);
++assert(abs(parBatch.targetCovariance(1, 1) - 0.8) < 1e-12);
++assert(parIsam.fixed);
++assert(parIsam.numFixed == 1);
++assert(abs(parIsam.targetState(1) - 0.12) < 1e-12);
++assert(abs(parIsam.targetCovariance(1, 1) - 0.8) < 1e-12);
 +
 +% Verify result lifetime after clearing ambGraph and factor graph.
 +clear ambGraph graph isam
@@ -211601,12 +212540,13 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +#include "python/gtsam/preamble/arg_policies.h"
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/python/gtsam/preamble/navigation_gnss_ambiguity.h
-@@ -0,0 +1,6 @@
+@@ -0,0 +1,7 @@
 +/* Please refer to:
 + * https://pybind11.readthedocs.io/en/stable/advanced/cast/stl.html
 + * These are required to save one copy operation on Python calls.
 + */
 +
++#include <pybind11/functional.h>
 +#include "python/gtsam/preamble/arg_policies.h"
 --- gtsam-no-tbb-4.3.0.orig/python/gtsam/preamble/nonlinear.h
 +++ gtsam-no-tbb-4.3.0/python/gtsam/preamble/nonlinear.h
@@ -211844,14 +212784,20 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 + * with `PYBIND11_MAKE_OPAQUE` this allows the types to be modified with Python,
 + * and saves one copy operation.
 + */
-\ No newline at end of file
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/python/gtsam/specializations/navigation_gnss_ambiguity.h
-@@ -0,0 +1,4 @@
+@@ -0,0 +1,11 @@
 +/* Please refer to:
 + * https://pybind11.readthedocs.io/en/stable/advanced/cast/stl.html
 + * These are required to save one copy operation on Python calls.
 + */
++
++py::reinterpret_borrow<py::class_<
++    gtsam::GnssPartialAmbiguityParams,
++    std::shared_ptr<gtsam::GnssPartialAmbiguityParams>>>(
++    m_.attr("GnssPartialAmbiguityParams"))
++    .def_readwrite("ratioThresholdFn",
++                   &gtsam::GnssPartialAmbiguityParams::ratioThresholdFn);
 --- gtsam-no-tbb-4.3.0.orig/python/gtsam/specializations/nonlinear.h
 +++ gtsam-no-tbb-4.3.0/python/gtsam/specializations/nonlinear.h
 @@ -16,6 +16,20 @@
@@ -211947,7 +212893,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 + */
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/python/gtsam/tests/test_AmbiguityGraph.py
-@@ -0,0 +1,271 @@
+@@ -0,0 +1,363 @@
 +"""Unit tests for gtsam.AmbiguityGraph and gtsam.AmbiguityCutSpaceFactor.
 +
 +Author: Frank Dellaert
@@ -212215,6 +213161,98 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +        )
 +        self.assertEqual(nb_tie, 0)
 +        self.assertIsNone(x_tie)
++
++    def test_z_space_par(self):
++        """Tests Lattice.bootstrappedSuccessRate and AmbiguityGraph.resolvePartial."""
++        cov = np.diag([1.0, 0.04, 0.0025])
++        lat = gtsam.Lattice.FromCovariance(cov, gtsam.LatticeReduction.None_) if hasattr(
++            gtsam.LatticeReduction, "None_"
++        ) else gtsam.Lattice.FromCovariance(cov, gtsam.LatticeReduction.MLAMBDA)
++        self.assertLessEqual(lat.bootstrappedSuccessRate(0), lat.bootstrappedSuccessRate(1) + 1e-12)
++        self.assertAlmostEqual(lat.bootstrappedSuccessRate(3), 1.0, places=12)
++
++        # 4 parallel cycle-slip pairs on receiver 0 -> 4 fundamental 2-cycles
++        edges = [
++            gtsam.AmbiguityEdge(0, s, 0, N(s)) for s in range(4)
++        ] + [
++            gtsam.AmbiguityEdge(0, s, 0, N(10 + s)) for s in range(4)
++        ]
++        amb_graph = gtsam.AmbiguityGraph(edges)
++        D = amb_graph.cycleBasis()
++        self.assertEqual(D.shape[0], 4)
++
++        x_true = np.array([10.0, -5.0, 2.0])
++        u_true = np.array([3.0, -2.0, 5.0, 1.0])
++        dirs = [
++            np.array([1.0, 0.0, 0.2]),
++            np.array([0.0, 1.0, 0.3]),
++            np.array([-0.6, 0.4, 0.7]),
++            np.array([0.5, -0.7, 0.5]),
++        ]
++        dirs = [d / np.linalg.norm(d) for d in dirs]
++        lam = 0.19
++
++        fg = amb_graph.cutSpaceFactors(1.0)
++        init = gtsam.Values()
++        zeros = gtsam.Values()
++        init.insert(X(0), np.array([10.005, -4.995, 2.005]))
++        zeros.insert(X(0), np.zeros(3))
++        fg.addPriorPoint3(
++            X(0), np.array([10.005, -4.995, 2.005]),
++            gtsam.noiseModel.Isotropic.Sigma(3, 0.015),
++        )
++        for e in edges:
++            init.insert(e.key, 0.0)
++            zeros.insert(e.key, 0.0)
++
++        # 3 tight cycles + 1 weak cycle (each 2-cycle connects X(0) + 2 ambiguity keys)
++        sigmas = [0.05, 0.05, 0.05, 2.0]
++        noises = [0.02, -0.015, 0.01, 0.45]
++        for c in range(4):
++            nz = [j for j in range(len(edges)) if abs(D[c, j]) > 0.5]
++            self.assertEqual(len(nz), 2)
++            j0, j1 = nz[0], nz[1]
++            obs = np.array([float(dirs[c] @ x_true + lam * (u_true[c] + noises[c]))])
++            jf = gtsam.JacobianFactor(
++                X(0), dirs[c].reshape(1, 3),
++                edges[j0].key, np.array([[lam * D[c, j0]]]),
++                edges[j1].key, np.array([[lam * D[c, j1]]]),
++                obs, gtsam.noiseModel.Isotropic.Sigma(1, lam * sigmas[c]),
++            )
++            fg.add(gtsam.LinearContainerFactor(jf, zeros))
++
++        batch_est = gtsam.GaussNewtonOptimizer(fg, init).optimize()
++        isam_params = gtsam.ISAM2Params()
++        isam_params.setFactorization("QR")
++        isam = gtsam.ISAM2(isam_params)
++        isam.update(fg, init)
++        isam_est = isam.calculateEstimate()
++
++        params = gtsam.GnssPartialAmbiguityParams(
++            0.99, 2.0, 2, gtsam.LatticeReduction.MLAMBDA
++        )
++        par_batch = amb_graph.resolvePartial(fg, batch_est, [X(0)], params)
++        par_isam = amb_graph.resolvePartial(isam, isam_est, [X(0)], params)
++
++        self.assertTrue(par_batch.fixed)
++        self.assertEqual(par_batch.numFixed, 3)
++        self.assertEqual(par_batch.numTotal, 4)
++        self.assertGreaterEqual(par_batch.successRate, 0.99)
++        self.assertGreaterEqual(par_batch.ratio(), 2.0)
++        np.testing.assert_allclose(par_batch.targetState, par_isam.targetState, atol=1e-8)
++        np.testing.assert_allclose(par_batch.targetCovariance, par_isam.targetCovariance, atol=1e-8)
++        self.assertLess(np.trace(par_batch.targetCovariance), np.trace(isam.marginalCovariance(X(0))))
++
++        # Python ratioThresholdFn callback (e.g. dimension-adaptive FFRT).
++        called = []
++        params_cb = gtsam.GnssPartialAmbiguityParams(
++            0.99, 3.0, 2, gtsam.LatticeReduction.MLAMBDA
++        )
++        params_cb.ratioThresholdFn = lambda m, ps: (called.append((m, ps)), 2.0)[1]
++        par_cb = amb_graph.resolvePartial(fg, batch_est, [X(0)], params_cb)
++        self.assertTrue(par_cb.fixed)
++        self.assertEqual(par_cb.numFixed, 3)
++        self.assertGreaterEqual(len(called), 1)
 +
 +
 +if __name__ == "__main__":
@@ -213890,7 +214928,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    unittest.main()
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/python/gtsam/tests/test_NhcFactor.py
-@@ -0,0 +1,104 @@
+@@ -0,0 +1,114 @@
 +"""
 +GTSAM Copyright 2010-2026, Georgia Tech Research Corporation,
 +Atlanta, Georgia 30332-0415
@@ -213921,6 +214959,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +        self.lever_arm = np.array([-1.3, 0.1, 0.2])
 +        self.model = gtsam.noiseModel.Isotropic.Sigma(2, 0.1)
 +        self.mount_rotation = gtsam.Rot3.RzRyRx(0.02, -0.01, 0.03)
++        self.mount_angles = np.array([-0.01, 0.03])  # [pitch, yaw]
 +        self.pose = gtsam.Pose3(gtsam.Rot3.RzRyRx(0.1, -0.2, 0.3),
 +                                gtsam.Point3(1, 2, 3))
 +
@@ -213941,30 +214980,39 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +                                   [0.2, -0.3], atol=1e-9)
 +
 +    def test_calib_matches_fixed_factor(self):
-+        """NhcFactorCalib matches NhcFactor at the same mounting rotation."""
++        """NhcFactorCalib matches NhcFactor at the same [pitch, yaw] mount."""
 +        velocity = np.array([2.0, 0.3, -0.1])
++        base_mount = gtsam.Rot3.Rx(np.pi / 2.0)
++        mount_rot = gtsam.NhcFactorCalib.MountRotation(self.mount_angles,
++                                                       base_mount)
++        self.gtsamAssertEquals(
++            mount_rot,
++            base_mount.compose(
++                gtsam.Rot3.Ypr(self.mount_angles[1], self.mount_angles[0], 0.0)))
 +        fixed = gtsam.NhcFactor(X(0), V(0), self.angular_velocity,
-+                                self.lever_arm, self.model,
-+                                self.mount_rotation)
++                                self.lever_arm, self.model, mount_rot)
 +        calib = gtsam.NhcFactorCalib(X(0), V(0), M(0), self.angular_velocity,
-+                                     self.lever_arm, self.model)
++                                     self.lever_arm, self.model, base_mount)
++        self.gtsamAssertEquals(calib.mountRotation(), base_mount)
 +        np.testing.assert_allclose(
 +            fixed.evaluateError(self.pose, velocity),
-+            calib.evaluateError(self.pose, velocity, self.mount_rotation),
++            calib.evaluateError(self.pose, velocity, self.mount_angles),
 +            atol=1e-12)
 +
 +        values = gtsam.Values()
 +        values.insert(X(0), self.pose)
 +        values.insert(V(0), velocity)
-+        values.insert(M(0), self.mount_rotation)
++        values.insert(M(0), self.mount_angles)
 +        self.assertAlmostEqual(fixed.error(values), calib.error(values))
 +
 +    def test_calib_forward_backward_ambiguity(self):
-+        """Flipping a pitched and yawed mount front to back keeps the error."""
-+        mount_rotation = gtsam.Rot3.Ypr(0.08, -0.05, 0.0)
-+        flipped_mount_rotation = mount_rotation.compose(gtsam.Rot3.Yaw(np.pi))
++        """Flipping [-pitch, yaw + pi] negates the forward axis and keeps error."""
++        mount_angles = np.array([-0.05, 0.08])
++        flipped_angles = np.array([-mount_angles[0], mount_angles[1] + np.pi])
++        mount_rotation = gtsam.NhcFactorCalib.MountRotation(mount_angles)
++        flipped_rotation = gtsam.NhcFactorCalib.MountRotation(flipped_angles)
 +        np.testing.assert_allclose(
-+            flipped_mount_rotation.rotate(np.array([1.0, 0.0, 0.0])),
++            flipped_rotation.rotate(np.array([1.0, 0.0, 0.0])),
 +            -mount_rotation.rotate(np.array([1.0, 0.0, 0.0])), atol=1e-12)
 +
 +        calib = gtsam.NhcFactorCalib(X(0), V(0), M(0), self.angular_velocity,
@@ -213973,9 +215021,9 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +        values = gtsam.Values()
 +        values.insert(X(0), self.pose)
 +        values.insert(V(0), velocity)
-+        values.insert(M(0), mount_rotation)
++        values.insert(M(0), mount_angles)
 +        flipped_values = gtsam.Values(values)
-+        flipped_values.update(M(0), flipped_mount_rotation)
++        flipped_values.update(M(0), flipped_angles)
 +        self.assertAlmostEqual(calib.error(values), calib.error(flipped_values))
 +
 +    @unittest.skipUnless(hasattr(gtsam.Pose3, "serialize"),
