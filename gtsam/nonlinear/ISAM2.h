@@ -132,7 +132,7 @@ class GTSAM_EXPORT ISAM2 : public BayesTree<ISAM2Clique> {
    *
    * @param newFactors The new factors to be added to the system
    * @param newTheta Initialization points for new variables to be added to the
-   * system. You must include here all new variables occuring in newFactors
+   * system. You must include here all new variables occurring in newFactors
    * (which were not already in the system).  There must not be any variables
    * here that do not occur in newFactors, and additionally, variables that were
    * already in the system must not be included here.
@@ -169,7 +169,7 @@ class GTSAM_EXPORT ISAM2 : public BayesTree<ISAM2Clique> {
    *
    * @param newFactors The new factors to be added to the system
    * @param newTheta Initialization points for new variables to be added to the
-   * system. You must include here all new variables occuring in newFactors
+   * system. You must include here all new variables occurring in newFactors
    * (which were not already in the system).  There must not be any variables
    * here that do not occur in newFactors, and additionally, variables that were
    * already in the system must not be included here.
@@ -357,11 +357,13 @@ class GTSAM_EXPORT ISAM2 : public BayesTree<ISAM2Clique> {
   void recalculateBatch(const ISAM2UpdateParams& updateParams,
                         KeySet* affectedKeysSet, ISAM2Result* result);
 
-  // retrieve all factors that ONLY contain the affected variables
-  // (note that the remaining stuff is summarized in the cached factors)
+  /**
+   * Relinearize factors internal to the affected region. Optionally collect
+   * cached original factors crossing its boundary for pivot normalization.
+   */
   GaussianFactorGraph relinearizeAffectedFactors(
       const ISAM2UpdateParams& updateParams, const FastList<Key>& affectedKeys,
-      const KeySet& relinKeys);
+      const KeySet& relinKeys, GaussianFactorGraph* crossingFactors = nullptr);
 
   /**
    * @brief Perform an incremental update of the factor graph to return a new
