@@ -1,10 +1,32 @@
-gtsam-no-tbb (4.3.0-0ubuntu16~159.gbp14245e) UNRELEASED; urgency=medium
+gtsam-no-tbb (4.3.0-0ubuntu16~160.gbp92f59f) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @92f59fda4da94da8089c6060e06a188966111063 **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @14245e601392b0417db17d017d8d9c1c57b313c4 **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Wed, 16 Dec 2026 02:20:36 +0000
+  [ Varun Agrawal ]
+  * Fix relinearize bug
+  * Explicitly throw if HybridBayesNet and HybridBayesTree optimize chooses pruned component
+  * Fix marking of pruned clique in HybridBayesTree
+  * Update docstring
+  * During HybridSmoother::update, only add linearization values that don't exist
+  * Ensure consistent linearizationPoint_ and allFactors_ graph
+  * HybridBayesTree::optimize edge case
+  * Update test helper
+
+  [ tandede ]
+  * Update the Python wrapper requirements and CMake example
+
+  [ DLuminary ]
+  * Serialize column vectors in one format in every file
+  * Use short tracebacks when testing installed Conda packages
+  * Keep the SFM test fixtures apart in single-executable builds
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Wed, 16 Dec 2026 12:53:35 +0000
 
 gtsam-no-tbb (4.3.0-0ubuntu16~158.gbp76f068) resolute; urgency=medium
 

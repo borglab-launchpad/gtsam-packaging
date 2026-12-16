@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Borglab Builder <borglab.launchpad@gmail.com>
-Date: Dec, 16 2026 02:18:22 +0000
+Date: Dec, 16 2026 12:53:36 +0000
 Subject: [PATCH] <short summary of the patch>
 
 TODO: Put a short summary on the line above and replace this paragraph
@@ -5651,6 +5651,19 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      return T::Hat(x);
    }
  #endif
+--- gtsam-no-tbb-4.3.0.orig/gtsam/base/MatrixSerialization.h
++++ gtsam-no-tbb-4.3.0/gtsam/base/MatrixSerialization.h
+@@ -23,6 +23,10 @@
+ #pragma once
+ 
+ #include <gtsam/base/Matrix.h>
++// Column vectors also match the generic Eigen::Matrix functions below, which
++// write rows and columns instead of the vector format. Without these overloads
++// in view, a file would write vectors in a format other files cannot read.
++#include <gtsam/base/VectorSerialization.h>
+ 
+ #include <Eigen/Sparse>
+ #include <boost/serialization/array.hpp>
 --- gtsam-no-tbb-4.3.0.orig/gtsam/base/OptionalJacobian.h
 +++ gtsam-no-tbb-4.3.0/gtsam/base/OptionalJacobian.h
 @@ -212,7 +212,7 @@ public:
@@ -6816,6 +6829,40 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  int main() {
    TestResult tr;
    return TestRegistry::runAllTests(tr);
+--- gtsam-no-tbb-4.3.0.orig/gtsam/base/tests/testSerializationBase.cpp
++++ gtsam-no-tbb-4.3.0/gtsam/base/tests/testSerializationBase.cpp
+@@ -142,8 +142,31 @@ TEST (Serialization, ConcurrentMap) {
+ }
+ 
+ /* ************************************************************************* */
++namespace vector_format {
+ 
++// Returns the words of a text archive after its header and library version.
++std::vector<std::string> archiveWords(const std::string& archive) {
++  std::istringstream stream(archive);
++  std::string word;
++  for (int i = 0; i < 3; ++i) stream >> word;
++  std::vector<std::string> words;
++  while (stream >> word) words.push_back(word);
++  return words;
++}
++
++// Column vectors keep the vector format (no column count) in a file that
++// includes only MatrixSerialization.h, so other files can read its archives.
++TEST(Serialization, VectorFormat) {
++  // Tracking level, version, size, then the 2 values.
++  const Vector dynamic = Vector2(0.5, 2.0);
++  EXPECT_LONGS_EQUAL(5, archiveWords(serializeToString(dynamic)).size());
++
++  // Tracking level, version, then the 3 values, without a size.
++  const Vector3 fixed(1.0, 2.0, 3.0);
++  EXPECT_LONGS_EQUAL(5, archiveWords(serializeToString(fixed)).size());
++}
+ 
++}  // namespace vector_format
+ /* ************************************************************************* */
+ int main() { TestResult tr; return TestRegistry::runAllTests(tr); }
+ /* ************************************************************************* */
 --- gtsam-no-tbb-4.3.0.orig/gtsam/base/tests/testStdOptionalSerialization.cpp
 +++ gtsam-no-tbb-4.3.0/gtsam/base/tests/testStdOptionalSerialization.cpp
 @@ -1,5 +1,7 @@
@@ -71739,9 +71786,34 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      }
    }
  
+@@ -178,11 +169,12 @@ HybridValues HybridBayesNet::optimize()
+ VectorValues HybridBayesNet::optimize(const DiscreteValues &assignment) const {
+   GaussianBayesNet gbn = choose(assignment);
+ 
+-  // Check if there exists a nullptr in the GaussianBayesNet
+-  // If yes, return an empty VectorValues
++  // A pruned component is a nullptr, so no estimate to return.
+   if (std::find(gbn.begin(), gbn.end(), nullptr) != gbn.end()) {
+-    return VectorValues();
++    throw std::runtime_error(
++        "HybridBayesNet::optimize: the assignment selects a pruned component");
+   }
++
+   return gbn.optimize();
+ }
+ 
 --- gtsam-no-tbb-4.3.0.orig/gtsam/hybrid/HybridBayesNet.h
 +++ gtsam-no-tbb-4.3.0/gtsam/hybrid/HybridBayesNet.h
-@@ -205,6 +205,8 @@ class GTSAM_EXPORT HybridBayesNet : publ
+@@ -169,6 +169,8 @@ class GTSAM_EXPORT HybridBayesNet : publ
+    *
+    * @param assignment An assignment of discrete values.
+    * @return Values
++   * @throws std::runtime_error if the assignment selects a component that
++   * pruning removed.
+    */
+   VectorValues optimize(const DiscreteValues &assignment) const;
+ 
+@@ -205,6 +207,8 @@ class GTSAM_EXPORT HybridBayesNet : publ
     * @param maxNrLeaves Continuous values at which to compute the error.
     * @param marginalThreshold The threshold to check the mode marginals against.
     * @param fixedValues The fixed values resulting from dead mode removal.
@@ -71750,7 +71822,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
     *
     * @note If marginal greater than this threshold, the mode gets assigned that
     * value and is considered "dead" for hybrid elimination. The mode can then be
-@@ -214,7 +216,8 @@ class GTSAM_EXPORT HybridBayesNet : publ
+@@ -214,7 +218,8 @@ class GTSAM_EXPORT HybridBayesNet : publ
     */
    HybridBayesNet prune(size_t maxNrLeaves,
                         const std::optional<double> &marginalThreshold = {},
@@ -71771,7 +71843,17 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  #include <gtsam/hybrid/HybridBayesNet.h>
  #include <gtsam/hybrid/HybridBayesTree.h>
  #include <gtsam/hybrid/HybridConditional.h>
-@@ -47,9 +47,7 @@ DiscreteValues HybridBayesTree::discrete
+@@ -28,7 +28,9 @@
+ #include <gtsam/inference/BayesTreeCliqueBase-inst.h>
+ #include <gtsam/linear/GaussianJunctionTree.h>
+ 
++#include <atomic>
+ #include <memory>
++#include <stdexcept>
+ 
+ namespace gtsam {
+ 
+@@ -47,9 +49,7 @@ DiscreteValues HybridBayesTree::discrete
      const DiscreteFactorGraph& dfg) const {
    DiscreteFactor::shared_ptr product = dfg.scaledProduct();
  
@@ -71782,7 +71864,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  }
  
  /* ************************************************************************* */
-@@ -63,8 +61,7 @@ DiscreteValues HybridBayesTree::mpe() co
+@@ -63,8 +63,7 @@ DiscreteValues HybridBayesTree::mpe() co
  
    //  The root should be discrete only, we compute the MPE
    if (root_conditional->isDiscrete()) {
@@ -71792,7 +71874,99 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      mpe = discreteMaxProduct(discrete_fg);
    } else {
      mpe = DiscreteValues();
-@@ -195,17 +192,20 @@ VectorValues HybridBayesTree::optimize(c
+@@ -93,8 +92,11 @@ struct HybridAssignmentData {
+   GaussianBayesTree::sharedNode parentClique_;
+   // The gaussian bayes tree that will be recursively created.
+   GaussianBayesTree* gaussianbayesTree_;
+-  // Flag indicating if all the nodes are valid. Used in optimize().
+-  bool valid_;
++  // Set when any clique's component for the assignment was pruned.
++  // Every clique's data points to this one flag, owned by `choose`, because a
++  // clique can only mark its parent's data and `choose` reads only the root's.
++  // Atomic since sibling subtrees may be visited on different threads.
++  std::atomic<bool>* pruned_;
+ 
+   /**
+    * @brief Construct a new Hybrid Assignment Data object.
+@@ -102,16 +104,15 @@ struct HybridAssignmentData {
+    * @param assignment The MPE assignment for the optimal Gaussian cliques.
+    * @param parentClique The clique from the parent node of the current node.
+    * @param gbt The Gaussian Bayes Tree being generated during tree traversal.
++   * @param pruned The flag set when a pruned component is selected.
+    */
+   HybridAssignmentData(const DiscreteValues& assignment,
+                        const GaussianBayesTree::sharedNode& parentClique,
+-                       GaussianBayesTree* gbt, bool valid = true)
++                       GaussianBayesTree* gbt, std::atomic<bool>* pruned)
+       : assignment_(assignment),
+         parentClique_(parentClique),
+         gaussianbayesTree_(gbt),
+-        valid_(valid) {}
+-
+-  bool isValid() const { return valid_; }
++        pruned_(pruned) {}
+ 
+   /**
+    * @brief A function used during tree traversal that operates on each node
+@@ -145,13 +146,14 @@ struct HybridAssignmentData {
+       parentData.gaussianbayesTree_->addClique(clique,
+                                                parentData.parentClique_);
+     } else {
+-      parentData.valid_ = false;
++      *parentData.pruned_ = true;
+     }
+ 
+     // Create new HybridAssignmentData where the current node is the parent
+     // This will be passed down to the children nodes
+     HybridAssignmentData data(parentData.assignment_, clique,
+-                              parentData.gaussianbayesTree_, parentData.valid_);
++                              parentData.gaussianbayesTree_,
++                              parentData.pruned_);
+     return data;
+   }
+ };
+@@ -160,7 +162,8 @@ struct HybridAssignmentData {
+ GaussianBayesTree HybridBayesTree::choose(
+     const DiscreteValues& assignment) const {
+   GaussianBayesTree gbt;
+-  HybridAssignmentData rootData(assignment, 0, &gbt);
++  std::atomic<bool> pruned(false);
++  HybridAssignmentData rootData(assignment, nullptr, &gbt, &pruned);
+   {
+     treeTraversal::no_op visitorPost;
+     // Limits OpenMP threads since we're mixing TBB and OpenMP
+@@ -170,7 +173,7 @@ GaussianBayesTree HybridBayesTree::choos
+         visitorPost);
+   }
+ 
+-  if (!rootData.isValid()) {
++  if (pruned) {
+     return GaussianBayesTree();
+   }
+   return gbt;
+@@ -183,29 +186,37 @@ double HybridBayesTree::error(const Hybr
+ 
+ /* ************************************************************************* */
+ VectorValues HybridBayesTree::optimize(const DiscreteValues& assignment) const {
++  // An empty tree has nothing to solve and nothing pruning could remove.
++  if (roots_.empty()) {
++    return VectorValues();
++  }
++
+   GaussianBayesTree gbt = this->choose(assignment);
+-  // If empty GaussianBayesTree, means a clique is pruned hence invalid
++  // Otherwise, an empty GaussianBayesTree means the assignment selects a pruned
++  // component, so we throw.
+   if (gbt.size() == 0) {
+-    return VectorValues();
++    throw std::runtime_error(
++        "HybridBayesTree::optimize: the assignment selects a pruned component");
+   }
+-  VectorValues result = gbt.optimize();
+ 
+-  // Return the optimized bayes net result.
+-  return result;
++  return gbt.optimize();
  }
  
  /* ************************************************************************* */
@@ -71828,7 +72002,26 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
   * @author  Fan Jiang
   */
  
-@@ -117,8 +118,11 @@ class GTSAM_EXPORT HybridBayesTree : pub
+@@ -80,7 +81,8 @@ class GTSAM_EXPORT HybridBayesTree : pub
+    * value assignment.
+    *
+    * @param assignment The discrete value assignment for the discrete keys.
+-   * @return GaussianBayesTree
++   * @return GaussianBayesTree, empty if the assignment selects a component
++   * that pruning removed.
+    */
+   GaussianBayesTree choose(const DiscreteValues& assignment) const;
+ 
+@@ -102,6 +104,8 @@ class GTSAM_EXPORT HybridBayesTree : pub
+    * @param assignment The discrete values assignment to select
+    * the hybrid conditional.
+    * @return VectorValues
++   * @throws std::runtime_error if the assignment selects a component that
++   * pruning removed.
+    */
+   VectorValues optimize(const DiscreteValues& assignment) const;
+ 
+@@ -117,8 +121,11 @@ class GTSAM_EXPORT HybridBayesTree : pub
     * @brief Prune the underlying Bayes tree.
     *
     * @param maxNumberLeaves The max number of leaf nodes to keep.
@@ -72636,7 +72829,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    for (DiscreteKey dkey : newFactors.discreteKeys()) {
      Key key = dkey.first;
      if (fixedValues_.find(key) != fixedValues_.end()) {
-@@ -111,6 +115,45 @@ HybridGaussianFactorGraph HybridSmoother
+@@ -111,16 +115,65 @@ HybridGaussianFactorGraph HybridSmoother
  }
  
  /* ************************************************************************* */
@@ -72682,7 +72875,31 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  void HybridSmoother::update(const HybridNonlinearFactorGraph& newFactors,
                              const Values& initial,
                              std::optional<size_t> maxNrLeaves,
-@@ -142,7 +185,8 @@ void HybridSmoother::update(const Hybrid
+                             const std::optional<Ordering> given_ordering) {
+-  HybridGaussianFactorGraph linearizedFactors = *newFactors.linearize(initial);
++  /* Only new keys take their values from `initial`. Existing keys keep the
++   * stored linearization point, because the Bayes net's conditionals on them
++   * are corrections from it; after relinearize it is no longer the caller's
++   * guess, and linearizing the new factors at that guess would combine
++   * corrections from different points.
++   */
++  for (const auto keyValue : initial) {
++    if (!linearizationPoint_.exists(keyValue.key)) {
++      linearizationPoint_.insert(keyValue.key, keyValue.value);
++    }
++  }
++  HybridGaussianFactorGraph linearizedFactors =
++      *newFactors.linearize(linearizationPoint_);
+ 
+-  // Record the new nonlinear factors and
+-  // linearization point for relinearization
++  // Record the new nonlinear factors for relinearization
+   allFactors_.push_back(newFactors);
+-  linearizationPoint_.insert_or_assign(initial);
+ 
+   const KeySet originalNewFactorKeys = newFactors.keys();
+ #ifdef DEBUG_SMOOTHER
+@@ -142,7 +195,8 @@ void HybridSmoother::update(const Hybrid
  #endif
  
    if (marginalThreshold_) {
@@ -72692,7 +72909,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      updatedGraph = removeFixedValues(updatedGraph, newFactors);
    }
  
-@@ -152,19 +196,14 @@ void HybridSmoother::update(const Hybrid
+@@ -152,19 +206,14 @@ void HybridSmoother::update(const Hybrid
    gttic_(HybridSmootherEliminate);
  #endif
    // Eliminate.
@@ -72716,7 +72933,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  #ifdef DEBUG_SMOOTHER
    // Print discrete keys in the bayesNetFragment:
    std::cout << "Discrete keys in bayesNetFragment: ";
-@@ -182,10 +221,45 @@ void HybridSmoother::update(const Hybrid
+@@ -182,10 +231,45 @@ void HybridSmoother::update(const Hybrid
      // all the conditionals with the same keys in bayesNetFragment.
      DiscreteValues newlyFixedValues;
      bayesNetFragment = bayesNetFragment.prune(*maxNrLeaves, marginalThreshold_,
@@ -72763,7 +72980,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  #if GTSAM_HYBRID_TIMING
      gttoc_(HybridSmootherPrune);
  #endif
-@@ -200,14 +274,6 @@ void HybridSmoother::update(const Hybrid
+@@ -200,14 +284,6 @@ void HybridSmoother::update(const Hybrid
    std::cout << std::endl << std::endl;
  #endif
  
@@ -72777,6 +72994,52 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -
    // Add the partial bayes net to the posterior bayes net.
    hybridBayesNet_.add(bayesNetFragment);
+ }
+@@ -302,27 +378,35 @@ HybridValues HybridSmoother::optimize()
+   mpe.insert(fixedValues_);
+ 
+   // Given the MPE, compute the optimal continuous values.
+-  GaussianBayesNet gbn = hybridBayesNet_.choose(mpe);
+-  const VectorValues continuous = gbn.optimize();
+-  if (std::find(gbn.begin(), gbn.end(), nullptr) != gbn.end()) {
+-    throw std::runtime_error("At least one nullptr factor in hybridBayesNet_");
+-  }
++  const VectorValues continuous = hybridBayesNet_.optimize(mpe);
++
+   return HybridValues(continuous, mpe);
+ }
+ 
+ /* ************************************************************************* */
+ void HybridSmoother::relinearize(const std::optional<Ordering> givenOrdering) {
+-  allFactors_ = allFactors_.restrict(fixedValues_);
+-  HybridGaussianFactorGraph::shared_ptr linearized =
+-      allFactors_.linearize(linearizationPoint_);
++  /* Move the linearization point to the current estimate before linearizing.
++   * The Bayes net's conditionals are on corrections from the point it was
++   * linearized at. Moving the point by its solution while keeping that net
++   * leaves the two out of step: later updates combine it with factors
++   * linearized at the new point, and its solution would be added again.
++   */
++  Values point = linearizationPoint_.retract(optimize().continuous());
++
++  // Build the new state in locals and install it only once elimination
++  // succeeds, so a failure leaves the old point and Bayes net in step.
++  HybridNonlinearFactorGraph factors = allFactors_.restrict(fixedValues_);
++  HybridGaussianFactorGraph::shared_ptr linearized = factors.linearize(point);
+ 
+   // Compute ordering if not given
+   Ordering ordering = this->maybeComputeOrdering(*linearized, givenOrdering);
+ 
+   HybridBayesNet::shared_ptr bayesNet =
+       linearized->eliminateSequential(ordering);
+-  HybridValues delta = bayesNet->optimize();
+-  linearizationPoint_ = linearizationPoint_.retract(delta.continuous());
++
++  // Assign linearization point and all factors after elimination succeeds.
++  linearizationPoint_ = std::move(point);
++  allFactors_ = std::move(factors);
+ 
+   reInitialize(*bayesNet);
  }
 --- gtsam-no-tbb-4.3.0.orig/gtsam/hybrid/HybridSmoother.h
 +++ gtsam-no-tbb-4.3.0/gtsam/hybrid/HybridSmoother.h
@@ -72806,7 +73069,16 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
    /// Return fixed values:
    const DiscreteValues& fixedValues() const { return fixedValues_; }
-@@ -123,7 +127,7 @@ class GTSAM_EXPORT HybridSmoother {
+@@ -74,6 +78,8 @@ class GTSAM_EXPORT HybridSmoother {
+    * corresponding to the pruned choices.
+    *
+    * @param graph The new factors, should be linear only
++   * @param initial Initial values for the new variables. Variables the
++   * smoother already has keep their linearization point.
+    * @param maxNrLeaves The maximum number of leaves in the new discrete factor,
+    * if applicable
+    * @param givenOrdering The (optional) ordering for elimination, only
+@@ -123,12 +129,11 @@ class GTSAM_EXPORT HybridSmoother {
    /// Return the Bayes Net posterior.
    const HybridBayesNet& hybridBayesNet() const;
  
@@ -72815,6 +73087,12 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    HybridValues optimize() const;
  
    /**
+-   * @brief Relinearize the nonlinear factor graph with
+-   * the latest stored linearization point.
++   * @brief Relinearize the nonlinear factor graph at the current estimate.
+    *
+    * @param givenOrdering An optional elimination ordering.
+    */
 --- gtsam-no-tbb-4.3.0.orig/gtsam/hybrid/doc/HybridNonlinearFactor.ipynb
 +++ gtsam-no-tbb-4.3.0/gtsam/hybrid/doc/HybridNonlinearFactor.ipynb
 @@ -197,7 +197,6 @@
@@ -73153,7 +73431,32 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
  using namespace std;
  using namespace gtsam;
-@@ -456,6 +455,21 @@ TEST(HybridBayesNet, RemoveDeadNodes) {
+@@ -423,6 +422,24 @@ TEST(HybridBayesNet, Prune) {
+ }
+ 
+ /* ****************************************************************************/
++// Pruning to the single most probable mode assignment removes the components
++// of every other assignment, so optimizing under one of them must throw rather
++// than return an empty estimate, while the kept assignment still solves.
++TEST(HybridBayesNet, OptimizePrunedAssignment) {
++  Switching s(3);
++  const HybridBayesNet pruned =
++      s.linearizedFactorGraph().eliminateSequential()->prune(
++          1, {}, nullptr, PruneTiePolicy::Throw);
++
++  const DiscreteValues mpe = pruned.mpe();
++  EXPECT(assert_equal(pruned.choose(mpe).optimize(), pruned.optimize(mpe)));
++
++  DiscreteValues other = mpe;
++  other[M(0)] = 1 - mpe.at(M(0));
++  CHECK_EXCEPTION(pruned.optimize(other), std::runtime_error);
++}
++
++/* ****************************************************************************/
+ // Test Bayes net pruning and dead node removal
+ TEST(HybridBayesNet, RemoveDeadNodes) {
+   Switching s(3);
+@@ -456,6 +473,21 @@ TEST(HybridBayesNet, RemoveDeadNodes) {
  }
  
  /* ****************************************************************************/
@@ -73175,7 +73478,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  // Test Bayes net error and log-probability after pruning
  TEST(HybridBayesNet, ErrorAfterPruning) {
    using namespace hbn_error;
-@@ -516,14 +530,15 @@ TEST(HybridBayesNet, UpdateDiscreteCondi
+@@ -516,14 +548,15 @@ TEST(HybridBayesNet, UpdateDiscreteCondi
    }
  
    size_t maxNrLeaves = 3;
@@ -73195,7 +73498,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  #endif
  
    // regression
-@@ -552,12 +567,11 @@ TEST(HybridBayesNet, UpdateDiscreteCondi
+@@ -552,12 +585,11 @@ TEST(HybridBayesNet, UpdateDiscreteCondi
    // Get the pruned discrete conditionals as an AlgebraicDecisionTree
    CHECK(pruned.at(4)->asDiscrete());
    auto pruned_discrete_conditionals = pruned.at(4)->asDiscrete();
@@ -73211,7 +73514,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  }
  
  /* ****************************************************************************/
-@@ -592,44 +606,29 @@ TEST(HybridBayesNet, Sampling) {
+@@ -592,44 +624,29 @@ TEST(HybridBayesNet, Sampling) {
    // Set up sampling
    std::mt19937_64 gen(11);
  
@@ -73287,7 +73590,22 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  #include <numeric>
  
  #include "DiscreteFixture.h"
-@@ -536,6 +537,99 @@ TEST(HybridBayesTree, Dot) {
+@@ -492,6 +493,14 @@ TEST(HybridBayesTree, Choose) {
+ }
+ 
+ /* ************************************************************************* */
++// An empty tree has no cliques that pruning could remove, so optimizing it
++// under an explicit assignment returns empty values instead of throwing.
++TEST(HybridBayesTree, OptimizeEmptyTree) {
++  EXPECT(assert_equal(VectorValues(),
++                      HybridBayesTree().optimize(DiscreteValues())));
++}
++
++/* ************************************************************************* */
+ TEST(HybridBayesTree, Dot) {
+   // Create a HybridGaussianFactorGraph
+   HybridGaussianFactorGraph hgfg;
+@@ -536,6 +545,114 @@ TEST(HybridBayesTree, Dot) {
  }
  
  /* ************************************************************************* */
@@ -73381,6 +73699,21 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +      1, (*bayesTree)[X(0)]->conditional()->asHybrid()->nrComponents());
 +}
 +
++// Pruning to 2 removes the m0 = 0 component of x0 | m0, so optimizing under
++// m0 = 0 must throw rather than return an incomplete estimate. Under m0 = 1,
++// x0 has a unit prior and a unit measurement both at 0, so its estimate is 0.
++TEST(HybridBayesTree, OptimizePrunedAssignment) {
++  HybridBayesTree::shared_ptr bayesTree =
++      GetGraph("1 2 3 4").eliminateMultifrontal();
++  bayesTree->prune(2, PruneTiePolicy::Throw);
++
++  CHECK_EXCEPTION(bayesTree->optimize(DiscreteValues{{M(0), 0}, {M(1), 0}}),
++                  std::runtime_error);
++  const VectorValues expected{{X(0), Vector1(0.0)}};
++  EXPECT(assert_equal(
++      expected, bayesTree->optimize(DiscreteValues{{M(0), 1}, {M(1), 0}})));
++}
++
 +}  // namespace prune_fixture
 +/* ************************************************************************* */
 +
@@ -73399,7 +73732,31 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  #include <gtsam/geometry/Pose2.h>
  #include <gtsam/geometry/Pose3.h>
  #include <gtsam/hybrid/DiscreteBoundaryFactor.h>
-@@ -347,14 +347,14 @@ TEST(HybridEstimation, EliminateSequenti
+@@ -150,6 +150,8 @@ TEST(HybridEstimation, ISAM) {
+  * Used as a helper to compute q(\mu | M, Z) which is used by
+  * both P(X | M, Z) and P(M | Z).
+  *
++ * The graph must be unpruned: optimizing a pruned mode throws.
++ *
+  * @param graph The HybridGaussianFactorGraph to eliminate.
+  * @return AlgebraicDecisionTree<Key>
+  */
+@@ -179,14 +181,6 @@ AlgebraicDecisionTree<Key> GetProbPrimeT
+   std::vector<double> probPrimes;
+   for (const DiscreteValues& assignment : assignments) {
+     VectorValues delta = *delta_tree(assignment);
+-
+-    // If VectorValues is empty, it means this is a pruned branch.
+-    // Set the probPrime to 0.0.
+-    if (delta.size() == 0) {
+-      probPrimes.push_back(0.0);
+-      continue;
+-    }
+-
+     double error = graph.error({delta, assignment});
+     probPrimes.push_back(exp(-error));
+   }
+@@ -347,14 +341,14 @@ TEST(HybridEstimation, EliminateSequenti
  
    // Create expected discrete conditional on m0.
    DiscreteKey m(M(0), 2);
@@ -73416,7 +73773,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    EXPECT(assert_equal(expected, *dc1, 1e-9));
  
    // Eliminate into BN using a different ordering
-@@ -362,7 +362,7 @@ TEST(HybridEstimation, EliminateSequenti
+@@ -362,7 +356,7 @@ TEST(HybridEstimation, EliminateSequenti
    HybridBayesNet::shared_ptr bn2 = fg->eliminateSequential(ordering2);
  
    // Check that the discrete conditional matches the expected.
@@ -74018,7 +74375,20 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    // Test if the optimal discrete mode assignment is (1, 1, 1).
 --- gtsam-no-tbb-4.3.0.orig/gtsam/hybrid/tests/testHybridSmoother.cpp
 +++ gtsam-no-tbb-4.3.0/gtsam/hybrid/tests/testHybridSmoother.cpp
-@@ -44,6 +44,29 @@ using symbol_shorthand::X;
+@@ -16,10 +16,12 @@
+  */
+ 
+ #include <gtsam/discrete/DiscreteBayesNet.h>
++#include <gtsam/geometry/Pose2.h>
+ #include <gtsam/hybrid/HybridNonlinearFactorGraph.h>
+ #include <gtsam/hybrid/HybridNonlinearISAM.h>
+ #include <gtsam/hybrid/HybridSmoother.h>
+ #include <gtsam/inference/Symbol.h>
++#include <gtsam/inference/inferenceExceptions.h>
+ #include <gtsam/linear/GaussianBayesNet.h>
+ #include <gtsam/linear/GaussianBayesTree.h>
+ #include <gtsam/linear/GaussianFactorGraph.h>
+@@ -44,6 +46,29 @@ using symbol_shorthand::X;
  using symbol_shorthand::Z;
  
  /****************************************************************************/
@@ -74048,7 +74418,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  // Test error computation.
  TEST(HybridSmoother, Error) {
    using namespace estimation_fixture;
-@@ -119,10 +142,14 @@ TEST(HybridSmoother, IncrementalSmoother
+@@ -119,10 +144,14 @@ TEST(HybridSmoother, IncrementalSmoother
    }
  
    auto& hybridBayesNet = smoother.hybridBayesNet();
@@ -74065,7 +74435,182 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  #endif
  
    // Get the continuous delta update as well as
-@@ -175,10 +202,14 @@ TEST(HybridSmoother, ValidPruningError)
+@@ -146,6 +175,174 @@ TEST(HybridSmoother, IncrementalSmoother
+ }
+ 
+ /****************************************************************************/
++// Relinearizing a linear problem moves the linearization point to the current
++// estimate, which is already exact. So the estimate must not change, and the
++// new Bayes net's solution must be zero. Applying the step twice would move the
++// estimate by the step again.
++TEST(HybridSmoother, RelinearizeKeepsEstimate) {
++  using namespace estimation_fixture;
++
++  size_t K = 5;
++  HybridNonlinearFactorGraph graph;
++  Values initial;
++  Switching switching = InitializeEstimationProblem(
++      K, 1.0, 0.1, measurements, "1/1 1/1", &graph, &initial);
++
++  HybridSmoother smoother;
++  for (size_t k = 1; k < K; k++) {
++    if (k > 1) graph.push_back(switching.modeChain.at(k - 1));
++    graph.push_back(switching.binaryFactors.at(k - 1));
++    graph.push_back(switching.unaryFactors.at(k));
++    initial.insert(X(k), switching.linearizationPoint.at<double>(X(k)));
++    smoother.update(graph, initial, 5);
++    graph.resize(0);
++  }
++
++  auto estimate = [&smoother]() {
++    return smoother.linearizationPoint().retract(
++        smoother.optimize().continuous());
++  };
++  const Values before = estimate();
++  const DiscreteValues mpe = smoother.optimize().discrete();
++  // The initial values are not the solution, so there is a step to apply.
++  EXPECT(smoother.optimize().continuous().norm() > 1e-3);
++
++  smoother.relinearize();
++  EXPECT(assert_equal(before, smoother.linearizationPoint(), 1e-9));
++  EXPECT(assert_equal(before, estimate(), 1e-9));
++  EXPECT_DOUBLES_EQUAL(0.0, smoother.optimize().continuous().norm(), 1e-9);
++  EXPECT(assert_equal(mpe, smoother.optimize().discrete()));
++
++  // Relinearizing again changes nothing.
++  smoother.relinearize();
++  EXPECT(assert_equal(before, estimate(), 1e-9));
++}
++
++/****************************************************************************/
++// After relinearize, an update linearizes its factors at the smoother's point
++// for keys it already has, whatever guess the caller passes for them. A scalar
++// starts at 0 with a unit prior at 2; after relinearizing, an equally weighted
++// prior at 4 must give the mean 3, both when the caller resubmits the original
++// guess 0 and when it passes the refreshed point 2.
++TEST(HybridSmoother, UpdateAfterRelinearizeKeepsPoint) {
++  const auto unit = noiseModel::Isotropic::Sigma(1, 1.0);
++  Values original;
++  original.insert(X(0), 0.0);
++
++  for (const bool refreshed : {false, true}) {
++    HybridSmoother smoother;
++    HybridNonlinearFactorGraph first;
++    first.emplace_shared<PriorFactor<double>>(X(0), 2.0, unit);
++    smoother.update(first, original);
++    smoother.relinearize();
++
++    HybridNonlinearFactorGraph second;
++    second.emplace_shared<PriorFactor<double>>(X(0), 4.0, unit);
++    smoother.update(second,
++                    refreshed ? smoother.linearizationPoint() : original);
++
++    const Values estimate =
++        smoother.linearizationPoint().retract(smoother.optimize().continuous());
++    EXPECT_DOUBLES_EQUAL(3.0, estimate.at<double>(X(0)), 1e-9);
++  }
++}
++
++/****************************************************************************/
++// A relinearization whose elimination fails must leave the smoother as it was,
++// with the old point still paired with the old Bayes net. Two independent
++// scalars start at 0 with unit priors at 2 and 1; an ordering without the
++// second makes elimination throw, and a full ordering then still gives 2.
++TEST(HybridSmoother, FailedRelinearizeKeepsState) {
++  const auto unit = noiseModel::Isotropic::Sigma(1, 1.0);
++  HybridNonlinearFactorGraph graph;
++  graph.emplace_shared<PriorFactor<double>>(X(0), 2.0, unit);
++  graph.emplace_shared<PriorFactor<double>>(X(1), 1.0, unit);
++  Values initial;
++  initial.insert(X(0), 0.0);
++  initial.insert(X(1), 0.0);
++
++  HybridSmoother smoother;
++  smoother.update(graph, initial);
++  auto estimate = [&smoother]() {
++    return smoother.linearizationPoint().retract(
++        smoother.optimize().continuous());
++  };
++  const Values point = smoother.linearizationPoint();
++  const Values before = estimate();
++
++  CHECK_EXCEPTION(smoother.relinearize(Ordering(KeyVector{X(0)})),
++                  InconsistentEliminationRequested);
++  EXPECT(assert_equal(point, smoother.linearizationPoint()));
++  EXPECT(assert_equal(before, estimate()));
++
++  smoother.relinearize(Ordering(KeyVector{X(0), X(1)}));
++  EXPECT_DOUBLES_EQUAL(2.0, estimate().at<double>(X(0)), 1e-9);
++}
++
++/****************************************************************************/
++// On a nonlinear problem each relinearization is a Gauss-Newton step from the
++// current estimate. So after the first update and i relinearizations, the
++// estimate is i + 1 Gauss-Newton iterations from the initial values, and it
++// converges to the exact solution of a pose chain whose measurements agree.
++// Applying a step twice would overshoot after the first relinearization.
++TEST(HybridSmoother, RelinearizeIsGaussNewton) {
++  const DiscreteKey m0(M(0), 2);
++  const Pose2 odometry(1.0, 0.0, M_PI_2);
++  auto tight = noiseModel::Isotropic::Sigma(3, 0.1);
++  auto loose = noiseModel::Isotropic::Sigma(3, 10.0);
++  auto prior = std::make_shared<PriorFactor<Pose2>>(X(0), Pose2(), tight);
++  auto between01 =
++      std::make_shared<BetweenFactor<Pose2>>(X(0), X(1), odometry, tight);
++  auto between12 =
++      std::make_shared<BetweenFactor<Pose2>>(X(1), X(2), odometry, tight);
++
++  // The second odometry measurement is tight or loose, and tight is likelier.
++  HybridNonlinearFactorGraph graph;
++  graph.push_back(prior);
++  graph.push_back(between01);
++  std::vector<NoiseModelFactor::shared_ptr> components{
++      std::make_shared<BetweenFactor<Pose2>>(X(1), X(2), odometry, loose),
++      between12};
++  graph.emplace_shared<HybridNonlinearFactor>(m0, components);
++  graph.push_back(DecisionTreeFactor(m0, "1 9"));
++
++  Values initial;
++  initial.insert(X(0), Pose2(0.2, -0.3, 0.4));
++  initial.insert(X(1), Pose2(1.5, 0.6, 1.0));
++  initial.insert(X(2), Pose2(0.3, 1.7, 2.5));
++
++  // Gauss-Newton on the tight measurements alone.
++  NonlinearFactorGraph tightGraph;
++  tightGraph.push_back(prior);
++  tightGraph.push_back(between01);
++  tightGraph.push_back(between12);
++  Values gaussNewton = initial;
++  auto gaussNewtonStep = [&]() {
++    gaussNewton =
++        gaussNewton.retract(tightGraph.linearize(gaussNewton)->optimize());
++  };
++
++  HybridSmoother smoother;
++  smoother.update(graph, initial);
++  gaussNewtonStep();
++  for (size_t i = 0; i < 5; i++) {
++    const HybridValues delta = smoother.optimize();
++    EXPECT_LONGS_EQUAL(1, delta.discrete().at(M(0)));
++    EXPECT(assert_equal(
++        gaussNewton, smoother.linearizationPoint().retract(delta.continuous()),
++        1e-9));
++    smoother.relinearize();
++    gaussNewtonStep();
++  }
++
++  Values expected;
++  expected.insert(X(0), Pose2());
++  expected.insert(X(1), odometry);
++  expected.insert(X(2), odometry * odometry);
++  EXPECT(assert_equal(expected, gaussNewton, 1e-6));
++}
++
++/****************************************************************************/
+ // Test if pruned Bayes net is set to correct error and no errors are thrown.
+ TEST(HybridSmoother, ValidPruningError) {
+   using namespace estimation_fixture;
+@@ -175,10 +372,14 @@ TEST(HybridSmoother, ValidPruningError)
    }
  
    auto& hybridBayesNet = smoother.hybridBayesNet();
@@ -74082,7 +74627,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  #endif
  
    // Get the continuous delta update as well as
-@@ -203,8 +234,9 @@ TEST(HybridSmoother, DeadModeRemoval) {
+@@ -203,8 +404,9 @@ TEST(HybridSmoother, DeadModeRemoval) {
    Switching switching = InitializeEstimationProblem(
        K, 0.1, 0.1, measurements, "1/1 1/1", &graph, &initial);
  
@@ -74094,7 +74639,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
    constexpr size_t maxNrLeaves = 3;
    for (size_t k = 1; k < K; k++) {
-@@ -220,9 +252,12 @@ TEST(HybridSmoother, DeadModeRemoval) {
+@@ -220,9 +422,12 @@ TEST(HybridSmoother, DeadModeRemoval) {
      graph.resize(0);
    }
  
@@ -74110,7 +74655,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
    // Check discrete assignment
    DiscreteValues expected_discrete;
-@@ -240,6 +275,85 @@ TEST(HybridSmoother, DeadModeRemoval) {
+@@ -240,6 +445,85 @@ TEST(HybridSmoother, DeadModeRemoval) {
    EXPECT(assert_equal(expected_continuous, result));
  }
  
@@ -122757,7 +123302,20 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    EXPECT_DOUBLES_EQUAL(graph.error(values), qcqp.costs().error(qcqpValues),
 --- gtsam-no-tbb-4.3.0.orig/gtsam/slam/tests/testGeneralSFMFactor.cpp
 +++ gtsam-no-tbb-4.3.0/gtsam/slam/tests/testGeneralSFMFactor.cpp
-@@ -51,17 +51,17 @@ typedef NonlinearEquality<Point3> Point3
+@@ -44,6 +44,12 @@ using namespace gtsam;
+ using symbol_shorthand::X;
+ using symbol_shorthand::L;
+ 
++/* ************************************************************************* */
++// testGeneralSFMFactor_Cal3Bundler.cpp defines a Graph helper with the same
++// member signatures. Each file keeps its fixture in its own namespace so the
++// linker cannot merge the two when the slam tests share one executable.
++namespace general_sfm_cal3_s2 {
++
+ typedef PinholeCamera<Cal3_S2> GeneralCamera;
+ typedef GeneralSFMFactor<GeneralCamera, Point3> Projection;
+ typedef NonlinearEquality<GeneralCamera> CameraConstraint;
+@@ -51,17 +57,17 @@ typedef NonlinearEquality<Point3> Point3
  
  class Graph: public NonlinearFactorGraph {
  public:
@@ -122778,9 +123336,31 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      std::shared_ptr<Point3Constraint> factor(new Point3Constraint(L(j), p));
      push_back(factor);
    }
+@@ -619,6 +625,8 @@ TEST(GeneralSFMFactor, SphericalRobustGr
+   }
+ }
+ 
++}  // namespace general_sfm_cal3_s2
++
+ /* ************************************************************************* */
+ int main() {
+   TestResult tr;
 --- gtsam-no-tbb-4.3.0.orig/gtsam/slam/tests/testGeneralSFMFactor_Cal3Bundler.cpp
 +++ gtsam-no-tbb-4.3.0/gtsam/slam/tests/testGeneralSFMFactor_Cal3Bundler.cpp
-@@ -49,17 +49,17 @@ typedef NonlinearEquality<Point3> Point3
+@@ -41,6 +41,12 @@ using namespace gtsam;
+ using symbol_shorthand::X;
+ using symbol_shorthand::L;
+ 
++/* ************************************************************************* */
++// testGeneralSFMFactor.cpp defines a Graph helper with the same member
++// signatures. Each file keeps its fixture in its own namespace so the linker
++// cannot merge the two when the slam tests share one executable.
++namespace general_sfm_cal3bundler {
++
+ typedef PinholeCamera<Cal3Bundler> GeneralCamera;
+ typedef GeneralSFMFactor<GeneralCamera, Point3> Projection;
+ typedef NonlinearEquality<GeneralCamera> CameraConstraint;
+@@ -49,17 +55,17 @@ typedef NonlinearEquality<Point3> Point3
  /* ************************************************************************* */
  class Graph: public NonlinearFactorGraph {
  public:
@@ -122801,6 +123381,15 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      std::shared_ptr<Point3Constraint> factor(new Point3Constraint(L(j), p));
      push_back(factor);
    }
+@@ -379,6 +385,8 @@ TEST( GeneralSFMFactor_Cal3Bundler, opti
+   EXPECT(optimizer.error() < 0.5 * reproj_error * nMeasurements);
+ }
+ 
++}  // namespace general_sfm_cal3bundler
++
+ /* ************************************************************************* */
+ int main() {
+   TestResult tr;
 --- gtsam-no-tbb-4.3.0.orig/gtsam/slam/tests/testKnownLandmarkFactor.cpp
 +++ gtsam-no-tbb-4.3.0/gtsam/slam/tests/testKnownLandmarkFactor.cpp
 @@ -219,7 +219,7 @@ TEST(KnownLandmarkFactor2, CertifiableLo
@@ -164068,29 +164657,31 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +describes the same contract for MATLAB callbacks.
 --- gtsam-no-tbb-4.3.0.orig/python/README.md
 +++ gtsam-no-tbb-4.3.0/python/README.md
-@@ -8,9 +8,10 @@ For instructions on updating the version
+@@ -8,10 +8,11 @@ For instructions on updating the version
  
  ## Requirements
  
 -- Cmake >= 3.15
 -- If you want to build the GTSAM python library for a specific python version (eg 3.6),
 -  use the `-DGTSAM_PYTHON_VERSION=3.6` option when running `cmake` otherwise the default interpreter will be used.
+-- This wrapper needs [pyparsing(>=2.4.2)](https://github.com/pyparsing/pyparsing), [pybind11-stubgen>=2.5.1](https://github.com/sizmailov/pybind11-stubgen) and [numpy(>=1.11.0)](https://numpy.org/).
 +- CMake >= 3.16
-+- The Python wrapper requires Python 3.8 or newer. To select a specific Python
++- The wrapper's development dependencies require Python 3.10 or newer. To select a specific Python
 +  version, use the `-DGTSAM_PYTHON_VERSION=<version>` option when running
 +  `cmake`; otherwise, the default interpreter will be used.
- - This wrapper needs [pyparsing(>=2.4.2)](https://github.com/pyparsing/pyparsing), [pybind11-stubgen>=2.5.1](https://github.com/sizmailov/pybind11-stubgen) and [numpy(>=1.11.0)](https://numpy.org/).
++- This wrapper needs [pyparsing(>=3.2.5)](https://github.com/pyparsing/pyparsing), [pybind11-stubgen>=2.5.1](https://github.com/sizmailov/pybind11-stubgen) and [numpy(>=1.11.0)](https://numpy.org/).
  
    > **Note:** On systems that enforce [PEP 668](https://peps.python.org/pep-0668/) (Homebrew Python on macOS, and the system Python on Ubuntu 23.04+, Fedora, Arch, and other modern distros), bare `pip install` is blocked. Create and activate a virtual environment first:
+   >
 @@ -34,9 +35,9 @@ For instructions on updating the version
  
  ## Install
  
 -- Run cmake with the `GTSAM_BUILD_PYTHON` cmake flag enabled to configure building the wrapper. The wrapped module will be built and copied to the directory `<PROJECT_BINARY_DIR>/python`. For example, if your local Python version is 3.6.10, then you should run:
-+- Run cmake with the `GTSAM_BUILD_PYTHON` cmake flag enabled to configure building the wrapper. The wrapped module will be built and copied to the directory `<PROJECT_BINARY_DIR>/python`. For example, if your local Python version is 3.8.0, then you should run:
++- Run cmake with the `GTSAM_BUILD_PYTHON` cmake flag enabled to configure building the wrapper. The wrapped module will be built and copied to the directory `<PROJECT_BINARY_DIR>/python`. For example, if your local Python version is 3.10.0, then you should run:
    ```bash
 -  cmake .. -DGTSAM_BUILD_PYTHON=1 -DGTSAM_PYTHON_VERSION=3.6.10
-+  cmake .. -DGTSAM_BUILD_PYTHON=1 -DGTSAM_PYTHON_VERSION=3.8.0
++  cmake .. -DGTSAM_BUILD_PYTHON=1 -DGTSAM_PYTHON_VERSION=3.10.0
    ```
    If you do not have TBB installed, you should also provide the argument `-DGTSAM_WITH_TBB=OFF`.
  - Build GTSAM and the wrapper with `make` (or `ninja` if you use `-GNinja`).
@@ -233092,7 +233683,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    unittest.main()
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/scripts/test_conda_package.py
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,56 @@
 +"""Run the installed Conda package's Python suites with ``python -I``.
 +
 +The working directory and import checks prevent the checkout or its build tree
@@ -233140,8 +233731,10 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +
 +        import pytest
 +
++        # Short tracebacks do not print each frame's arguments, so a failed
++        # unpickle cannot crash the report by printing a half-built object.
 +        return pytest.main([
-+            "-v", "--import-mode=importlib", *test_directories,
++            "-v", "--tb=short", "--import-mode=importlib", *test_directories,
 +        ])
 +
 +
