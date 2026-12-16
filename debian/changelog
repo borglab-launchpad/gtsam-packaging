@@ -1,10 +1,80 @@
-gtsam (4.3.0-0ubuntu14~129.gbpba3159) UNRELEASED; urgency=medium
+gtsam (4.3.0-0ubuntu14~130.gbp499b8b) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @499b8bffff6fba26f4a49d80d45abaed2936b2cd **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @ba3159a4d7e1da84b65fde79d2b4e54131fe8b47 **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Mon, 14 Dec 2026 22:24:46 +0000
+  [ DLuminary ]
+  * Check sequential pivots against the eliminated graph
+  * Bound the scaled smallest eigenvalue after Cholesky and QR pivot checks
+  * Estimate the scaled eigenvalue per component, refine near tolerance
+  * Add HeadingFactor for heading measurements of a body direction
+  * Add HeadingFactorCalib and clarify the HeadingFactor documentation
+  * Address review: wrapper constructors, pickle tests, vertical heading
+  * Store HeadingFactor directions as unit vectors
+  * Serialize column vectors in one format in every file
+  * Use short tracebacks when testing installed Conda packages
+  * Keep the SFM test fixtures apart in single-executable builds
+
+  [ Frank Dellaert ]
+  * Unify Cholesky/QR pivot safeguards and global post-elimination checks
+  * Check pivots against applied damping and reuse LM linearization diagonals
+  * Use explicit Eigen indices and test conversions for PR quality checks
+  * Check newly eliminated iSAM2 pivots and retry damped fixed-lag solves
+  * Reuse g2o pose parsing and add Cartesian LANDMARK2 measurements
+  * Explain the reduced suffix regression and trim wrapper whitespace
+  * Brace pivot checks and explain iSAM2 crossing factors
+
+  [ dellaert@gmail.com ]
+  * Fix narrowing conversions in multifrontal pivot checks
+
+  [ inuex35 ]
+  * navigation: parameterize NhcFactorCalib with 2-DoF [pitch, yaw] Vector2
+  * docs(navigation): tighten NhcFactorCalib class docstring
+  * test(navigation): avoid static Vector2 init in testNhcFactor for clang-tidy
+  * Address PR #3007 review: clarify NhcFactorCalib docs and reuse lateralVerticalVelocity
+  * navigation: add Z-space partial ambiguity resolution (PAR) to Lattice and AmbiguityGraph
+  * navigation: add external ratioThresholdFn callback and Python test for Z-space PAR
+  * style: fix comment conventions for GTSAM code quality check
+  * python: wrap GnssPartialAmbiguityParams.ratioThresholdFn callback
+  * style(Lattice): document kInv2Sqrt2 constant in bootstrappedSuccessRate
+  * matlab: move GnssPartialAmbiguityParams into ambiguity_graph.i for LatticeReduction enum visibility
+  * docs(AmbiguityGraph): clarify suffix ordering dependence in resolvePartial
+  * perf(Lattice): add reducedSuffix() to reuse cached triangular blocks in Z-space PAR
+
+  [ Bayram Gök ]
+  * Propagate sensor-frame bias Jacobians in manifold IMU preintegration
+  * Share the bias Jacobian update across manifold and Lie-group preintegration
+  * Describe the sensor-pose bias Jacobian test
+
+  [ dellaert ]
+  * Update pixi lockfile
+
+  [ Jagan Venkatraman ]
+  * Fix RISAM notebook Colab badge
+  * Fix TimeOfArrivalExample import
+  * Fix typos in docs and notebooks
+  * Fix typos in C++ comments, CMake files and the bug report template
+  * Fix VectorSpace docs: replace nonexistent concept-check macro
+
+  [ Varun Agrawal ]
+  * Fix relinearize bug
+  * Explicitly throw if HybridBayesNet and HybridBayesTree optimize chooses pruned component
+  * Fix marking of pruned clique in HybridBayesTree
+  * Update docstring
+  * During HybridSmoother::update, only add linearization values that don't exist
+  * Ensure consistent linearizationPoint_ and allFactors_ graph
+  * HybridBayesTree::optimize edge case
+  * Update test helper
+
+  [ tandede ]
+  * Update the Python wrapper requirements and CMake example
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Wed, 16 Dec 2026 12:53:42 +0000
 
 gtsam (4.3.0-0ubuntu14~128.gbp3635be) resolute; urgency=medium
 
