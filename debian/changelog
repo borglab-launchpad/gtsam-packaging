@@ -1,10 +1,18 @@
-gtsam-no-tbb (4.3.0-0ubuntu16~156.gbpe169d1) UNRELEASED; urgency=medium
+gtsam-no-tbb (4.3.0-0ubuntu16~157.gbpae09c6) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @ae09c68222784c0b8f8c1635cabe26e02f0ed910 **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @e169d1f66206afc8b1b3f29eacc5b896cd3eed69 **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Tue, 15 Dec 2026 19:34:11 +0000
+  [ DLuminary ]
+  * Bound the scaled smallest eigenvalue after Cholesky and QR pivot checks
+  * Estimate the scaled eigenvalue per component, refine near tolerance
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Wed, 16 Dec 2026 02:18:21 +0000
 
 gtsam-no-tbb (4.3.0-0ubuntu16~155.gbp9e80ef) resolute; urgency=medium
 

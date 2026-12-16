@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Borglab Builder <borglab.launchpad@gmail.com>
-Date: Dec, 15 2026 19:32:07 +0000
+Date: Dec, 16 2026 02:18:22 +0000
 Subject: [PATCH] <short summary of the patch>
 
 TODO: Put a short summary on the line above and replace this paragraph
@@ -187,10 +187,11 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  ## Tests
  
  * Run validation relevant to the files changed.
-@@ -169,14 +249,20 @@ Matrix23 matrix{{1.0, 2.0, 3.0},
+@@ -168,15 +248,30 @@ Matrix23 matrix{{1.0, 2.0, 3.0},
+   GTSAM 4.3 deprecation machinery.
  * Treat `nearbyVariable()` as the key where elimination detected the problem,
    not necessarily its source; the reported key depends on graph structure and
-   elimination ordering.
+-  elimination ordering.
 -* Remember that the exception also protects against nearly indeterminate
 -  systems. A mathematically full-rank graph can trigger it when elimination
 -  produces a Cholesky pivot that is very small relative to its original
@@ -199,6 +200,8 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -  prior combined with much looser measurement noise can expose a weakly
 -  observed direction, although the raw weight ratio alone may only reflect
 -  different variable units and is not sufficient evidence.
++  elimination ordering. When the eigenvalue check below throws, the key is
++  the variable with the largest share of the weak direction it found.
 +* A small normalized pivot can trigger the exception even on full-rank
 +  systems. Local Cholesky checks use the diagonal entering each elimination
 +  step. Batch Gauss-Newton, Dogleg, and Levenberg-Marquardt (LM) also check
@@ -206,17 +209,25 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  diagonal, including any applied damping. The batch fixed-lag smoother
 +  checks its damped system too. iSAM2 checks newly eliminated frontals
 +  against original rows unless an orphan boundary and disabled linear
-+  factor caching leave only local information.
++  factor caching leave only local information. Sequential and multifrontal
++  solves in batch Gauss-Newton, Dogleg, and LM also estimate the smallest
++  eigenvalue of each connected component of the system scaled to a unit
++  diagonal, and throw when the estimate is below 1e-15 with Cholesky, or below
++  the squared QR pivot tolerance with QR.
 +  Normalization removes diagonal changes of variable units, but pivot sizes
 +  still depend on elimination order. With widely varying weights, roundoff
-+  can also make a singular graph pass. Check the Jacobian to diagnose rank.
++  can also make a singular graph pass the pivot checks. The eigenvalue check
++  catches some of these graphs but not all: the estimate is an upper bound,
++  it runs only when the pivots or the diagonal suggest a weak direction, and
++  it skips components with hard constraints. Check the Jacobian for
++  unconstrained motions when a missing prior or gauge is suspected.
 +* LM retries indeterminate solves with increased damping. It can return the
 +  last accepted estimate when damping is exhausted. Enable termination
 +  verbosity to distinguish this case from an ordinary rejected step.
  * Preserve the failing nonlinear graph, values, and ordering. Linearize at
    those values, request the Jacobian with an explicit ordering, and inspect its
    singular spectrum and null space. Prefer Jacobian rank analysis over a
-@@ -200,12 +286,11 @@ Matrix23 matrix{{1.0, 2.0, 3.0},
+@@ -200,12 +295,11 @@ Matrix23 matrix{{1.0, 2.0, 3.0},
  * Avoid one large anonymous namespace collecting every helper at the top of a
    test file. Prefer small, named fixture-style namespaces containing both the
    helpers and tests that use them.
@@ -234,7 +245,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
    ```cpp
    /* ************************************************************************* */
-@@ -218,18 +303,52 @@ Matrix23 matrix{{1.0, 2.0, 3.0},
+@@ -218,18 +312,52 @@ Matrix23 matrix{{1.0, 2.0, 3.0},
    /* ************************************************************************* */
    ```
  
@@ -4177,7 +4188,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    target_link_libraries(gtsam PRIVATE SuiteSparse::CCOLAMD)
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam/base/CholeskyCheck.h
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,63 @@
 +/* ----------------------------------------------------------------------------
 + * GTSAM Copyright 2010-2026, Georgia Tech Research Corporation,
 + * Atlanta, Georgia 30332-0415. See LICENSE for the license information.
@@ -4201,6 +4212,9 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  // elimination order, and roundoff in singular systems with widely varying
 +  // weights can exceed this threshold. Passing does not establish full rank.
 +  // iSAM2 also checks new frontals globally when original rows are available.
++  // Batch Gauss-Newton, Dogleg and LM solves also estimate the smallest
++  // eigenvalue of the scaled system, which catches some of these cases
++  // (internal::ScaledEigenvalueCheck).
 +  static constexpr double minimumNormalizedPivotSquared = 0x1p-36;
 +
 +  // Local roundoff safeguard for whitened QR pivots |R(i,i)| / sqrt(D(i)).
@@ -78112,14 +78126,17 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    struct Impl;
 --- gtsam-no-tbb-4.3.0.orig/gtsam/linear/doc/IndeterminateSystemException.ipynb
 +++ gtsam-no-tbb-4.3.0/gtsam/linear/doc/IndeterminateSystemException.ipynb
-@@ -77,7 +77,11 @@
+@@ -75,9 +75,13 @@
+    "source": [
+     "## What the exception tells you\n",
      "\n",
-     "In C++, catch `gtsam::IndeterminateSystemException` and call `nearbyVariable()`. Python currently surfaces the failure as a `RuntimeError` whose message names the nearby key. The reported key is where elimination *detected* the problem; it is not necessarily where the modeling error originated. Its identity can change with the elimination ordering.\n",
+-    "In C++, catch `gtsam::IndeterminateSystemException` and call `nearbyVariable()`. Python currently surfaces the failure as a `RuntimeError` whose message names the nearby key. The reported key is where elimination *detected* the problem; it is not necessarily where the modeling error originated. Its identity can change with the elimination ordering.\n",
++    "In C++, catch `gtsam::IndeterminateSystemException` and call `nearbyVariable()`. Python currently surfaces the failure as a `RuntimeError` whose message names the nearby key. The reported key is where elimination *detected* the problem; it is not necessarily where the modeling error originated. Its identity can change with the elimination ordering. When the eigenvalue check described below throws, the key is instead the variable with the largest share of the weak direction that the check found.\n",
      "\n",
 -    "The exception is not limited to exactly singular systems. GTSAM also raises it for nearly indeterminate systems that are mathematically full rank but too poorly conditioned to solve reliably. Cholesky elimination checks every pivot relative to its original diagonal entry; this normalization is invariant to diagonal changes of variable units but still depends on elimination ordering. For example, a prior with sigmas near $10^{-6}$ combined with measurement models whose sigmas are near $10^2$ produces raw Jacobian weights spanning roughly eight orders of magnitude (and a raw Hessian condition number that can span roughly sixteen). That disparity can expose a weakly observed direction, but it may also reflect nothing more than different variable units; the raw condition number alone is therefore not sufficient evidence.\n",
-+    "A full-rank system can trigger this exception when a pivot is small relative to the information on that variable. Local Cholesky checks use the diagonal entering each elimination step. The sequential and multifrontal solvers in batch Gauss-Newton, Dogleg, and Levenberg-Marquardt (LM) also compare pivots with the original diagonal of the system being solved, including any applied damping. The batch fixed-lag smoother checks its damped system too. iSAM2 and the incremental fixed-lag smoother check newly eliminated variables against the original diagonal. They fall back to local checks when an update reuses subtrees and linear factor caching is disabled.\n",
++    "A full-rank system can trigger this exception when a pivot is small relative to the information on that variable. Local Cholesky checks use the diagonal entering each elimination step. The sequential and multifrontal solvers in batch Gauss-Newton, Dogleg, and Levenberg-Marquardt (LM) also compare pivots with the original diagonal of the system being solved, including any applied damping. The batch fixed-lag smoother checks its damped system too. iSAM2 and the incremental fixed-lag smoother check newly eliminated variables against the original diagonal. They fall back to local checks when an update reuses subtrees and linear factor caching is disabled. Batch Gauss-Newton, Dogleg, and LM also estimate the smallest eigenvalue of each connected component of the system, scaled to a unit diagonal, and throw when the estimate is below 1e-15 with Cholesky, or at roundoff level with QR.\n",
 +    "\n",
-+    "Normalizing the pivots removes the effect of changing variable units, but elimination order still matters. A tight prior combined with much looser measurements can expose a weak direction. Conversely, roundoff can mask a missing prior when weights vary widely. Use the Jacobian to check observability.\n",
++    "Normalizing the pivots removes the effect of changing variable units, but elimination order still matters. A tight prior combined with much looser measurements can expose a weak direction. Conversely, roundoff can let a graph with a missing prior pass every pivot test when weights vary widely. The eigenvalue check in those batch solvers catches some of these graphs, but not all: its estimate is an upper bound, it runs only when the pivots or the diagonal suggest a weak direction, and it skips components with hard constraints. If you suspect a missing prior or gauge, use the Jacobian to check observability.\n",
 +    "\n",
 +    "LM catches the exception and retries with increased damping. If it reaches the damping limit, it can return the last accepted estimate. Set optimizer verbosity to `TERMINATION` to see the nearby key and attempted damping value when the last solve failed.\n",
      "\n",
@@ -78554,7 +78571,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}  // namespace gtsam::noiseModel::internal
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/gtsam/linear/internal/PivotCheck.h
-@@ -0,0 +1,174 @@
+@@ -0,0 +1,733 @@
 +/* ----------------------------------------------------------------------------
 + * GTSAM Copyright 2010-2026, Georgia Tech Research Corporation,
 + * Atlanta, Georgia 30332-0415. See LICENSE for the license information.
@@ -78563,18 +78580,26 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +#pragma once
 +
 +#include <gtsam/base/CholeskyCheck.h>
++#include <gtsam/linear/GaussianBayesNet.h>
++#include <gtsam/linear/GaussianBayesTree.h>
 +#include <gtsam/linear/GaussianConditional.h>
 +#include <gtsam/linear/GaussianFactorGraph.h>
 +#include <gtsam/linear/JacobianFactor.h>
 +#include <gtsam/linear/VectorValues.h>
 +#include <gtsam/linear/linearExceptions.h>
 +
++#include <Eigen/Eigenvalues>
 +#include <algorithm>
++#include <array>
 +#include <cmath>
++#include <cstdint>
 +#include <limits>
 +#include <memory>
 +#include <set>
 +#include <stdexcept>
++#include <unordered_map>
++#include <utility>
++#include <vector>
 +
 +namespace gtsam::internal {
 +
@@ -78726,6 +78751,557 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +                                                       tolerance, hardColumns));
 +  }
 +  return minimum;
++}
++
++/**
++ * Thresholds for the check that sequential and multifrontal solves in
++ * Gauss-Newton, Dogleg and Levenberg-Marquardt run after checkPivots. With D
++ * the diagonal used by checkPivots, S = D^{-1/2} H D^{-1/2} has a unit
++ * diagonal, and the normalized squared pivots are the squared diagonal of the
++ * factor of S. Each of them is at least lambda_min(S), but the last pivot,
++ * 1 / (S^{-1})_{nn}, is at most, and usually about, lambda_min(S) / v^2, where
++ * v is the last variable's component of the weakest unit eigenvector.
++ * Roundoff leaves lambda_min(S) small but nonzero for a singular system, so
++ * its pivots can all pass when v is small, as with widely varying weights.
++ * The check estimates lambda_min(S) for each connected component of the
++ * factorization. The estimate is an upper bound: it can miss a singular
++ * system but, up to roundoff, does not reject one whose lambda_min(S) is at
++ * least the tolerance.
++ */
++struct ScaledEigenvalueCheck {
++  /**
++   * Below this lambda_min(S) a Cholesky factor is singular to working
++   * precision. Since S has a unit diagonal, 1 / lambda_min(S) is its condition
++   * number up to the norm of S, and Cholesky error bounds grow with that
++   * condition number times the unit roundoff 1.1e-16; below 1e-15 no digit is
++   * guaranteed along the weakest direction. LAPACK's DPOSVX scales the same
++   * way and reports a reciprocal condition number below machine precision as
++   * singular to working precision. In validation, exactly singular Pose2
++   * trees and loop graphs gave bounds of at most 2.5e-16 and anchored ones at
++   * least 2.2e-14. Like LAPACK's warning, the check is conservative: some
++   * structured systems below the tolerance still solve accurately.
++   */
++  static constexpr double choleskyTolerance = 1e-15;
++
++  /**
++   * Below this lambda_min(S) a QR factor is singular. QR factors the Jacobian
++   * itself, so a singular system leaves lambda_min(S), the squared smallest
++   * singular value of R D^{-1/2}, near the square of the roundoff. Every
++   * normalized QR pivot is at least that singular value, so applying the
++   * per-pivot QR tolerance to lambda_min(S) is that check made independent of
++   * the ordering. In validation, singular loop graphs whose QR pivots all
++   * passed gave bounds of at most 1.7e-34 and anchored graphs at least 2.2e-14.
++   */
++  static constexpr double qrTolerance =
++      CholeskyCheck::qrMinimumNormalizedPivotSquared;
++
++  /**
++   * The estimate is computed only when the smallest normalized squared pivot
++   * is below trigger or the smallest diagonal entry is below
++   * diagonalShareTrigger times the sum of the diagonal; otherwise it would
++   * cost three triangular solves on every solve. The pivots of a singular
++   * system stay above trigger only if v^2 is below lambda_min(S) / trigger,
++   * about 2.5e-10 at the roundoff level of singular systems. For a free
++   * translation, v^2 of a variable is its share of the diagonal, which the
++   * share trigger catches with a margin of four. Both are heuristics for when
++   * to look, not part of the test. In validation, singular trees and loop
++   * graphs that passed the pivot checks had minimum pivots between 1.6e-11
++   * and 1.8e-8 with Cholesky and between 2.2e-28 and 4.8e-26 with QR.
++   * Singular four-position chains with weights spanning ten orders of
++   * magnitude passed with minimum pivots up to 4.7e-6 and smallest shares of
++   * about 1e-11. w10000 and sphere2500, with minimum pivots 4.5e-6 and 3.7e-5
++   * and smallest shares 6.2e-8 and 8.8e-7, compute nothing.
++   */
++  static constexpr double trigger = 1e-6;
++  static constexpr double diagonalShareTrigger = 1e-9;
++
++  /**
++   * Components whose two-step estimate is below refinementMargin times the
++   * tolerance get a second estimate from three inverse-iteration vectors, for
++   * two more triangular solves. Two steps can settle on a second weak
++   * direction just above the tolerance when the start barely overlaps the
++   * weakest one. If lambda_min(S) is below the tolerance but the two-step
++   * estimate is above refinementMargin times the tolerance, the start's
++   * component along the weakest direction is below refinementMargin^(-3/2),
++   * 3e-5, times its component along the other. For starts with
++   * random-looking entries that happens with probability at most about 2e-5,
++   * or 6e-4 with a margin of 1e2. A larger margin would refine more
++   * well-posed components, for two solves each.
++   */
++  static constexpr double refinementMargin = 1e3;
++};
++
++/// Conditionals of a Bayes net in elimination order.
++inline std::vector<const GaussianConditional*> eliminationOrder(
++    const GaussianBayesNet& bayesNet) {
++  std::vector<const GaussianConditional*> conditionals;
++  for (const auto& conditional : bayesNet)
++    if (conditional) conditionals.push_back(conditional.get());
++  return conditionals;
++}
++
++/// Clique conditionals of a Bayes tree, each after all of its descendants.
++inline std::vector<const GaussianConditional*> eliminationOrder(
++    const GaussianBayesTree& bayesTree) {
++  std::vector<const GaussianConditional*> conditionals;
++  std::vector<GaussianBayesTree::sharedClique> stack(bayesTree.roots().begin(),
++                                                     bayesTree.roots().end());
++  while (!stack.empty()) {
++    const GaussianBayesTree::sharedClique clique = stack.back();
++    stack.pop_back();
++    if (!clique) continue;
++    if (clique->conditional())
++      conditionals.push_back(clique->conditional().get());
++    for (const auto& child : clique->children) stack.push_back(child);
++  }
++  // Pre-order lists each clique before its descendants.
++  std::reverse(conditionals.begin(), conditionals.end());
++  return conditionals;
++}
++
++/**
++ * The factor R of a Gaussian Bayes net or tree laid out in one vector, in
++ * elimination order, with the square roots of the diagonal D used by
++ * checkPivots and the connected component of each conditional. Solving on the
++ * flat vector avoids the per-variable containers of backSubstitute and
++ * backSubstituteTranspose. A component is left out where
++ * S = D^{-1/2} R^T R D^{-1/2} is undefined for it: a conditional whose noise
++ * model is not unit (e.g., from hard constraints), a frontal variable without
++ * a positive diagonal entry, or a parent outside the factorization.
++ */
++struct ScaledFactor {
++  /// Conditionals of the components kept, in elimination order.
++  std::vector<const GaussianConditional*> conditionals;
++  /// First entry of each conditional, then the total size.
++  std::vector<DenseIndex> offsets;
++  /// Component of each conditional, from 0 to componentCount - 1.
++  std::vector<size_t> components;
++  size_t componentCount = 0;
++  /// Range of each conditional in parentBlocks, then the total.
++  std::vector<size_t> parentBegin;
++  /// Offset and dimension of each parent of each conditional.
++  std::vector<std::pair<DenseIndex, DenseIndex>> parentBlocks;
++  Vector sqrtDiagonal;           ///< Square roots of D in the same layout
++  DenseIndex maxParentSize = 0;  ///< Largest total parent dimension
++
++  /// Lay out conditionals given in elimination order.
++  ScaledFactor(const std::vector<const GaussianConditional*>& ordered,
++               const VectorValues& diagonal) {
++    const size_t count = ordered.size();
++    size_t frontalCount = 0, parentCount = 0;
++    for (const GaussianConditional* conditional : ordered) {
++      frontalCount += conditional->nrFrontals();
++      parentCount += conditional->nrParents();
++    }
++    // Conditional of each frontal variable, and the variable's offset in it.
++    std::unordered_map<Key, std::pair<size_t, DenseIndex>> owners;
++    owners.reserve(frontalCount);
++    for (size_t index = 0; index < count; ++index) {
++      DenseIndex within = 0;
++      for (auto frontal = ordered[index]->beginFrontals();
++           frontal != ordered[index]->endFrontals(); ++frontal) {
++        owners.emplace(*frontal, std::make_pair(index, within));
++        within += ordered[index]->getDim(frontal);
++      }
++    }
++
++    // Union-find over conditionals linked through their parents. Each key is
++    // looked up once: the diagonal of each frontal variable and the owner of
++    // each parent are kept, in order, for the layout below.
++    std::vector<size_t> link(count);
++    for (size_t index = 0; index < count; ++index) link[index] = index;
++    const auto find = [&link](size_t index) {
++      while (link[index] != index) index = link[index] = link[link[index]];
++      return index;
++    };
++    const size_t none = std::numeric_limits<size_t>::max();
++    std::vector<const Vector*> frontalDiagonals;
++    frontalDiagonals.reserve(frontalCount);
++    std::vector<std::pair<size_t, DenseIndex>> parentOwners;
++    parentOwners.reserve(parentCount);
++    std::vector<bool> usable(count, true);
++    for (size_t index = 0; index < count; ++index) {
++      const GaussianConditional& conditional = *ordered[index];
++      const SharedDiagonal& model = conditional.get_model();
++      if (model && !model->isUnit()) usable[index] = false;
++      for (auto frontal = conditional.beginFrontals();
++           frontal != conditional.endFrontals(); ++frontal) {
++        const auto entry = diagonal.find(*frontal);
++        if (entry == diagonal.end() || !(entry->second.array() > 0.0).all()) {
++          usable[index] = false;
++          frontalDiagonals.push_back(nullptr);
++          continue;
++        }
++        if (entry->second.size() != conditional.getDim(frontal))
++          throw std::invalid_argument("Pivot reference dimension mismatch");
++        frontalDiagonals.push_back(&entry->second);
++      }
++      for (auto parent = conditional.beginParents();
++           parent != conditional.endParents(); ++parent) {
++        const auto entry = owners.find(*parent);
++        if (entry == owners.end()) {
++          usable[index] = false;
++          parentOwners.emplace_back(none, 0);
++        } else {
++          link[find(index)] = find(entry->second.first);
++          parentOwners.push_back(entry->second);
++        }
++      }
++    }
++    std::vector<bool> keep(count, true);
++    for (size_t index = 0; index < count; ++index)
++      if (!usable[index]) keep[find(index)] = false;
++
++    std::vector<size_t> componentOfRoot(count, none);
++    std::vector<DenseIndex> offsetOf(count, -1);  // -1 for those left out
++    DenseIndex size = 0;
++    for (size_t index = 0; index < count; ++index) {
++      const size_t root = find(index);
++      if (!keep[root]) continue;
++      if (componentOfRoot[root] == none)
++        componentOfRoot[root] = componentCount++;
++      conditionals.push_back(ordered[index]);
++      components.push_back(componentOfRoot[root]);
++      offsets.push_back(size);
++      offsetOf[index] = size;
++      size += ordered[index]->R().rows();
++    }
++    offsets.push_back(size);
++
++    sqrtDiagonal.resize(size);
++    parentBegin.reserve(conditionals.size() + 1);
++    size_t frontalCursor = 0, parentCursor = 0;
++    for (size_t index = 0; index < count; ++index) {
++      const GaussianConditional& conditional = *ordered[index];
++      const size_t frontals = conditional.nrFrontals();
++      const size_t parents = conditional.nrParents();
++      if (offsetOf[index] >= 0) {
++        DenseIndex offset = offsetOf[index];
++        for (size_t i = 0; i < frontals; ++i) {
++          const Vector& entries = *frontalDiagonals[frontalCursor + i];
++          sqrtDiagonal.segment(offset, entries.size()) = entries.cwiseSqrt();
++          offset += entries.size();
++        }
++        parentBegin.push_back(parentBlocks.size());
++        auto parent = conditional.beginParents();
++        for (size_t i = 0; i < parents; ++i, ++parent) {
++          const auto& [owner, within] = parentOwners[parentCursor + i];
++          parentBlocks.emplace_back(offsetOf[owner] + within,
++                                    conditional.getDim(parent));
++        }
++        maxParentSize = std::max(maxParentSize, conditional.S().cols());
++      }
++      frontalCursor += frontals;
++      parentCursor += parents;
++    }
++    parentBegin.push_back(parentBlocks.size());
++  }
++
++  /// Call function(key, offset, dimension, component) for each variable.
++  template <class FUNCTION>
++  void forEachVariable(FUNCTION&& function) const {
++    for (size_t index = 0; index < conditionals.size(); ++index) {
++      const GaussianConditional& conditional = *conditionals[index];
++      DenseIndex offset = offsets[index];
++      for (auto frontal = conditional.beginFrontals();
++           frontal != conditional.endFrontals(); ++frontal) {
++        const DenseIndex dimension = conditional.getDim(frontal);
++        function(*frontal, offset, dimension, components[index]);
++        offset += dimension;
++      }
++    }
++  }
++
++  /// Call function(component, offset, size) for the entries of each
++  /// conditional.
++  template <class FUNCTION>
++  void forEachBlock(FUNCTION&& function) const {
++    for (size_t index = 0; index < conditionals.size(); ++index)
++      function(components[index], offsets[index],
++               offsets[index + 1] - offsets[index]);
++  }
++
++  /// Scale each component's part of values to unit norm.
++  void normalizeComponents(Vector& values) const {
++    std::vector<double> squaredNorms(componentCount, 0.0);
++    forEachBlock([&](size_t component, DenseIndex offset, DenseIndex size) {
++      squaredNorms[component] += values.segment(offset, size).squaredNorm();
++    });
++    forEachBlock([&](size_t component, DenseIndex offset, DenseIndex size) {
++      values.segment(offset, size) /= std::sqrt(squaredNorms[component]);
++    });
++  }
++
++  /// Overwrite values with R^{-T} values, first-eliminated variables first.
++  void solveTranspose(Vector& values) const {
++    Vector parents(maxParentSize);
++    for (size_t index = 0; index < conditionals.size(); ++index) {
++      const GaussianConditional& conditional = *conditionals[index];
++      const auto R = conditional.R();
++      auto frontal = values.segment(offsets[index], R.rows());
++      R.transpose().triangularView<Eigen::Lower>().solveInPlace(frontal);
++      const auto S = conditional.S();
++      auto updates = parents.head(S.cols());
++      updates.noalias() = S.transpose() * frontal;
++      DenseIndex column = 0;
++      for (size_t block = parentBegin[index]; block < parentBegin[index + 1];
++           ++block) {
++        const auto& [offset, dimension] = parentBlocks[block];
++        values.segment(offset, dimension) -= updates.segment(column, dimension);
++        column += dimension;
++      }
++    }
++  }
++
++  /// Overwrite values with R^{-1} values, last-eliminated variables first.
++  void solve(Vector& values) const {
++    Vector parents(maxParentSize);
++    for (size_t step = 0; step < conditionals.size(); ++step) {
++      const size_t index = conditionals.size() - 1 - step;
++      const GaussianConditional& conditional = *conditionals[index];
++      const auto R = conditional.R();
++      const auto S = conditional.S();
++      auto gathered = parents.head(S.cols());
++      DenseIndex column = 0;
++      for (size_t block = parentBegin[index]; block < parentBegin[index + 1];
++           ++block) {
++        const auto& [offset, dimension] = parentBlocks[block];
++        gathered.segment(column, dimension) = values.segment(offset, dimension);
++        column += dimension;
++      }
++      auto frontal = values.segment(offsets[index], R.rows());
++      frontal.noalias() -= S * gathered;
++      R.triangularView<Eigen::Upper>().solveInPlace(frontal);
++    }
++  }
++
++  /// t = R^{-T} D^{1/2} x, so that x^T S^{-1} x = t^T t.
++  Vector halfInverse(const Vector& x) const {
++    Vector t = x.cwiseProduct(sqrtDiagonal);
++    solveTranspose(t);
++    return t;
++  }
++
++  /// S^{-1} x = D^{1/2} R^{-1} t for t = halfInverse(x), with each
++  /// component's part scaled to unit norm.
++  Vector nextIterate(const Vector& t) const {
++    Vector x = t;
++    solve(x);
++    x.array() *= sqrtDiagonal.array();
++    normalizeComponents(x);
++    return x;
++  }
++};
++
++/// Pseudo-random value in (-0.5, 0.5), never zero, that depends only on key
++/// and component, so no component of the start vector is zero.
++inline double inverseIterationStart(Key key, DenseIndex component) {
++  // SplitMix64, so the start does not depend on container traversal order.
++  std::uint64_t mixed =
++      key + 0x9E3779B97F4A7C15ULL * static_cast<std::uint64_t>(component + 1);
++  mixed = (mixed ^ (mixed >> 30)) * 0xBF58476D1CE4E5B9ULL;
++  mixed = (mixed ^ (mixed >> 27)) * 0x94D049BB133111EBULL;
++  mixed ^= mixed >> 31;
++  return (static_cast<double>(mixed >> 12) + 0.5) * 0x1p-52 - 0.5;
++}
++
++/// Upper bound on lambda_min(S) and a variable in the corresponding direction.
++struct ScaledEigenvalueBound {
++  double bound = std::numeric_limits<double>::infinity();
++  Key weakest = 0;
++};
++
++/**
++ * Largest Rayleigh-Ritz value of S^{-1} on the span of vectors x_a, given
++ * gram(a, b) = x_a^T x_b and inverse(a, b) = x_a^T S^{-1} x_b. coefficients
++ * receives the Ritz vector in terms of the x_a. Directions where the x_a are
++ * numerically dependent, with a gram eigenvalue below 1e-12 of the largest,
++ * are dropped: roundoff in gram and inverse, near 1e-16 relative, is amplified
++ * by up to the inverse of that eigenvalue, so to at most about 1e-4. Dropping
++ * a direction only shrinks the subspace, so the reciprocal of the result stays
++ * an upper bound on lambda_min(S).
++ */
++inline double largestRitzValue(const Matrix3& gram, const Matrix3& inverse,
++                               Vector3* coefficients) {
++  const Eigen::SelfAdjointEigenSolver<Matrix3> gramEigen(gram);
++  const Vector3& values = gramEigen.eigenvalues();  // ascending
++  Matrix3 basis;
++  Eigen::Index rank = 0;
++  for (Eigen::Index i = 2; i >= 0 && values(i) > 1e-12 * values(2); --i)
++    basis.col(rank++) = gramEigen.eigenvectors().col(i) / std::sqrt(values(i));
++  if (rank == 0) return 0.0;
++  const auto kept = basis.leftCols(rank);
++  const Eigen::SelfAdjointEigenSolver<Matrix> projected(kept.transpose() *
++                                                        inverse * kept);
++  *coefficients = kept * projected.eigenvectors().col(rank - 1);
++  return projected.eigenvalues()(rank - 1);
++}
++
++/**
++ * Upper bound on lambda_min(S), S = D^{-1/2} R^T R D^{-1/2}, for the factor R
++ * of a Gaussian Bayes net or tree and the diagonal D passed to checkPivots,
++ * over the connected components that ScaledFactor keeps. Two steps of inverse
++ * iteration from a fixed pseudo-random start x0 cost three triangular solves
++ * and give each component the quotient x^T x / x^T S^{-1} x of its part x of
++ * x1 = S^{-1} x0. Components are independent: S is block diagonal over them,
++ * and each one's part of every iterate is scaled to unit norm on its own. A
++ * component whose quotient is at least tolerance but below refinementMargin
++ * times tolerance also gets the Rayleigh-Ritz value of S^{-1} on its parts of
++ * x0, x1 and x2, for two more solves. Each value is an upper bound on that
++ * component's lambda_min(S).
++ * weakest is the variable with the largest share of the vector behind the
++ * smallest value, so it lies in the component that value comes from.
++ */
++template <class FACTORIZATION>
++ScaledEigenvalueBound scaledSmallestEigenvalueBound(
++    const FACTORIZATION& factorization, const VectorValues& diagonal,
++    double tolerance,
++    double refinementMargin = ScaledEigenvalueCheck::refinementMargin) {
++  ScaledEigenvalueBound result;
++  const ScaledFactor factor(eliminationOrder(factorization), diagonal);
++  if (factor.componentCount == 0) return result;
++  const size_t count = factor.componentCount;
++
++  Vector x0(factor.sqrtDiagonal.size());
++  factor.forEachVariable(
++      [&x0](Key key, DenseIndex offset, DenseIndex dimension, size_t) {
++        for (DenseIndex i = 0; i < dimension; ++i)
++          x0(offset + i) = inverseIterationStart(key, i);
++      });
++  factor.normalizeComponents(x0);
++  const Vector t0 = factor.halfInverse(x0);
++  const Vector x1 = factor.nextIterate(t0);
++  const Vector t1 = factor.halfInverse(x1);
++
++  // Each component's part of x1 has unit norm, so its quotient is 1 / t^T t.
++  std::vector<double> inverseForms(count, 0.0);
++  factor.forEachBlock(
++      [&](size_t component, DenseIndex offset, DenseIndex size) {
++        inverseForms[component] += t1.segment(offset, size).squaredNorm();
++      });
++  std::vector<double> estimates(count);
++  std::vector<bool> refine(count, false);
++  bool refining = false;
++  for (size_t component = 0; component < count; ++component) {
++    estimates[component] = 1.0 / inverseForms[component];
++    if (estimates[component] >= tolerance &&
++        estimates[component] < refinementMargin * tolerance) {
++      refine[component] = true;
++      refining = true;
++    }
++  }
++
++  // Coefficients of the vector behind each estimate in terms of x0, x1, x2.
++  std::vector<Vector3> coefficients(count, Vector3(0.0, 1.0, 0.0));
++  Vector x2, t2;
++  if (refining) {
++    x2 = factor.nextIterate(t1);
++    t2 = factor.halfInverse(x2);
++    const std::array<const Vector*, 3> xs{&x0, &x1, &x2}, ts{&t0, &t1, &t2};
++    std::vector<Matrix3> grams(count, Matrix3::Zero());
++    std::vector<Matrix3> inverses(count, Matrix3::Zero());
++    factor.forEachBlock([&](size_t component, DenseIndex offset,
++                            DenseIndex size) {
++      if (!refine[component]) return;
++      for (Eigen::Index a = 0; a < 3; ++a) {
++        for (Eigen::Index b = a; b < 3; ++b) {
++          grams[component](a, b) +=
++              xs[a]->segment(offset, size).dot(xs[b]->segment(offset, size));
++          inverses[component](a, b) +=
++              ts[a]->segment(offset, size).dot(ts[b]->segment(offset, size));
++        }
++      }
++    });
++    for (size_t component = 0; component < count; ++component) {
++      if (!refine[component]) continue;
++      Matrix3 gram = grams[component].selfadjointView<Eigen::Upper>();
++      Matrix3 inverse = inverses[component].selfadjointView<Eigen::Upper>();
++      Vector3 ritzVector;
++      const double ritzValue = largestRitzValue(gram, inverse, &ritzVector);
++      if (ritzValue > 1.0 / estimates[component]) {
++        estimates[component] = 1.0 / ritzValue;
++        coefficients[component] = ritzVector;
++      }
++    }
++  }
++
++  size_t weakestComponent = 0;
++  for (size_t component = 0; component < count; ++component) {
++    // A NaN estimate comes from a breakdown of the solves: treat as singular.
++    if (!(estimates[component] >= 0.0)) estimates[component] = 0.0;
++    if (estimates[component] < result.bound) {
++      result.bound = estimates[component];
++      weakestComponent = component;
++    }
++  }
++  const Vector3& c = coefficients[weakestComponent];
++  double largest = -1.0;
++  factor.forEachVariable(
++      [&](Key key, DenseIndex offset, DenseIndex dimension, size_t component) {
++        if (component != weakestComponent) return;
++        const auto part = [&](const Vector& x) {
++          return x.segment(offset, dimension);
++        };
++        const double share =
++            refining ? (c(0) * part(x0) + c(1) * part(x1) + c(2) * part(x2))
++                           .squaredNorm()
++                     : part(x1).squaredNorm();
++        if (share > largest) {
++          largest = share;
++          result.weakest = key;
++        }
++      });
++  return result;
++}
++
++/// Smallest diagonal entry divided by the sum of all entries.
++inline double smallestDiagonalShare(const VectorValues& diagonal) {
++  double smallest = std::numeric_limits<double>::infinity(), sum = 0.0;
++  for (const auto& [key, entries] : diagonal) {
++    if (entries.size() == 0) continue;
++    smallest = std::min(smallest, entries.minCoeff());
++    sum += entries.sum();
++  }
++  return smallest / sum;
++}
++
++/**
++ * Throw IndeterminateSystemException if a factorization that passed
++ * checkPivots is singular by ScaledEigenvalueCheck, where tolerance is
++ * ScaledEigenvalueCheck::choleskyTolerance or qrTolerance. minimumPivot is
++ * what checkPivots returned for the same diagonal; see
++ * ScaledEigenvalueCheck::trigger for when nothing is computed. The exception
++ * names the variable with the largest share of the weakest direction found,
++ * which need not be where elimination would detect a problem.
++ */
++template <class FACTORIZATION>
++void checkScaledSmallestEigenvalue(const FACTORIZATION& factorization,
++                                   const VectorValues& diagonal,
++                                   double minimumPivot, double tolerance) {
++  if (!(minimumPivot < ScaledEigenvalueCheck::trigger) &&
++      !(smallestDiagonalShare(diagonal) <
++        ScaledEigenvalueCheck::diagonalShareTrigger))
++    return;
++  const ScaledEigenvalueBound estimate =
++      scaledSmallestEigenvalueBound(factorization, diagonal, tolerance);
++  if (!(estimate.bound >= tolerance))
++    throw IndeterminateSystemException(estimate.weakest);
++}
++
++/**
++ * Check a sequential or multifrontal factorization of the system whose
++ * diagonal is passed: checkPivots, then checkScaledSmallestEigenvalue, with
++ * the QR or Cholesky thresholds.
++ */
++template <class FACTORIZATION>
++void checkFactorization(const FACTORIZATION& factorization,
++                        const VectorValues& diagonal, bool qr) {
++  const double minimumPivot = factorization.checkPivots(
++      diagonal, qr ? GaussianBayesNet::qrPivotTolerance
++                   : GaussianBayesNet::choleskyPivotTolerance);
++  checkScaledSmallestEigenvalue(factorization, diagonal, minimumPivot,
++                                qr ? ScaledEigenvalueCheck::qrTolerance
++                                   : ScaledEigenvalueCheck::choleskyTolerance);
 +}
 +
 +}  // namespace gtsam::internal
@@ -94895,7 +95471,15 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
               const KeyFormatter &keyFormatter = DefaultKeyFormatter) const override;
 --- gtsam-no-tbb-4.3.0.orig/gtsam/nonlinear/DoglegOptimizer.cpp
 +++ gtsam-no-tbb-4.3.0/gtsam/nonlinear/DoglegOptimizer.cpp
-@@ -92,8 +92,14 @@ GaussianFactorGraph::shared_ptr DoglegOp
+@@ -23,6 +23,7 @@
+ #include <gtsam/linear/GaussianBayesNet.h>
+ #include <gtsam/linear/GaussianFactorGraph.h>
+ #include <gtsam/linear/VectorValues.h>
++#include <gtsam/linear/internal/PivotCheck.h>
+ 
+ namespace gtsam {
+ 
+@@ -92,8 +93,13 @@ GaussianFactorGraph::shared_ptr DoglegOp
    // Do Dogleg iteration with either Multifrontal or Sequential elimination
    DoglegOptimizerImpl::IterationResult result;
  
@@ -94903,22 +95487,20 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    if ( params_.isMultifrontal() ) {
      GaussianBayesTree bt = *linear->eliminateMultifrontal(*params_.ordering, params_.getEliminationFunction());
 +    // Each clique only sees what earlier cliques left behind.
-+    bt.checkPivots(*linear,
-+                   params_.linearSolverType == DoglegParams::MULTIFRONTAL_QR
-+                       ? GaussianBayesNet::qrPivotTolerance
-+                       : GaussianBayesNet::choleskyPivotTolerance);
++    internal::checkFactorization(
++        bt, internal::unconstrainedHessianDiagonal(*linear),
++        params_.linearSolverType == DoglegParams::MULTIFRONTAL_QR);
      VectorValues dx_u = bt.optimizeGradientSearch();
      VectorValues dx_n = bt.optimize();
      result = DoglegOptimizerImpl::Iterate(getDelta(), DoglegOptimizerImpl::ONE_STEP_PER_ITERATION,
-@@ -101,6 +107,11 @@ GaussianFactorGraph::shared_ptr DoglegOp
+@@ -101,6 +107,10 @@ GaussianFactorGraph::shared_ptr DoglegOp
    }
    else if ( params_.isSequential() ) {
      GaussianBayesNet bn = *linear->eliminateSequential(*params_.ordering, params_.getEliminationFunction());
 +    // Each sequential step only sees what earlier steps left behind.
-+    bn.checkPivots(*linear,
-+                   params_.linearSolverType == DoglegParams::SEQUENTIAL_QR
-+                       ? GaussianBayesNet::qrPivotTolerance
-+                       : GaussianBayesNet::choleskyPivotTolerance);
++    internal::checkFactorization(
++        bn, internal::unconstrainedHessianDiagonal(*linear),
++        params_.linearSolverType == DoglegParams::SEQUENTIAL_QR);
      VectorValues dx_u = bn.optimizeGradientSearch();
      VectorValues dx_n = bn.optimize();
      result = DoglegOptimizerImpl::Iterate(getDelta(), DoglegOptimizerImpl::ONE_STEP_PER_ITERATION,
@@ -96968,7 +97550,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      if (params.ordering) {
        if (!indexedJunctionTreeCache_ ||
            !indexedJunctionTreeCache_->matches(gfg, *params.ordering)) {
-@@ -182,21 +189,36 @@ VectorValues NonlinearOptimizer::solve(c
+@@ -182,21 +189,34 @@ VectorValues NonlinearOptimizer::solve(c
              std::make_unique<IndexedJunctionTreeCache>(gfg, *params.ordering);
        }
  
@@ -96984,12 +97566,11 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +                                            params.getEliminationFunction());
 +    }
 +    // Each clique only sees what earlier cliques left behind, so check
-+    // frontal pivots against the original system as well.
-+    bayesTree->checkPivots(
-+        pivotDiagonal(),
-+        params.linearSolverType == NonlinearOptimizerParams::MULTIFRONTAL_QR
-+            ? GaussianBayesNet::qrPivotTolerance
-+            : GaussianBayesNet::choleskyPivotTolerance);
++    // frontal pivots against the original system as well, then the smallest
++    // eigenvalue, since every pivot can pass on a singular system.
++    internal::checkFactorization(
++        *bayesTree, pivotDiagonal(),
++        params.linearSolverType == NonlinearOptimizerParams::MULTIFRONTAL_QR);
 +    delta = bayesTree->optimize();
    } else if (params.isSequential()) {
      // Sequential QR or Cholesky (decided by params.getEliminationFunction())
@@ -97007,17 +97588,16 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +            : gfg.eliminateSequential(params.orderingType,
 +                                      params.getEliminationFunction());
 +    // Each sequential step only sees what earlier steps left behind, so check
-+    // the pivots against the original system as well.
-+    bayesNet->checkPivots(
-+        pivotDiagonal(),
-+        params.linearSolverType == NonlinearOptimizerParams::SEQUENTIAL_QR
-+            ? GaussianBayesNet::qrPivotTolerance
-+            : GaussianBayesNet::choleskyPivotTolerance);
++    // the pivots against the original system as well, then the smallest
++    // eigenvalue, since every pivot can pass on a singular system.
++    internal::checkFactorization(
++        *bayesNet, pivotDiagonal(),
++        params.linearSolverType == NonlinearOptimizerParams::SEQUENTIAL_QR);
 +    delta = bayesNet->optimize();
    } else if (params.isIterative()) {
      // Conjugate Gradient -> needs params.iterativeParams
      if (!params.iterativeParams)
-@@ -268,7 +290,8 @@ bool checkConvergence(double relativeErr
+@@ -268,7 +288,8 @@ bool checkConvergence(double relativeErr
        cout << "relativeDecrease: " << setprecision(12) << relativeDecrease
             << " >= " << relativeErrorThreshold << endl;
    }
@@ -232884,7 +233464,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  {
 --- gtsam-no-tbb-4.3.0.orig/tests/testNonlinearOptimizer.cpp
 +++ gtsam-no-tbb-4.3.0/tests/testNonlinearOptimizer.cpp
-@@ -19,8 +19,10 @@
+@@ -19,11 +19,14 @@
  #include <gtsam/base/Matrix.h>
  #include <gtsam/base/VectorConstants.h>
  #include <gtsam/geometry/Pose2.h>
@@ -232895,15 +233475,27 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  #include <gtsam/linear/NoiseModel.h>
  #include <gtsam/linear/PCGSolver.h>
  #include <gtsam/linear/Preconditioner.h>
-@@ -37,6 +39,7 @@
++#include <gtsam/linear/internal/PivotCheck.h>
+ #include <gtsam/nonlinear/DoglegOptimizer.h>
+ #include <gtsam/nonlinear/GaussNewtonOptimizer.h>
+ #include <gtsam/nonlinear/LevenbergMarquardtOptimizer.h>
+@@ -34,9 +37,15 @@
+ #include <gtsam/slam/BetweenFactor.h>
+ #include <tests/smallExample.h>
+ 
++#include <Eigen/SVD>
++#include <cmath>
++#include <cstdint>
  #include <fstream>
  #include <iostream>
++#include <limits>
  #include <memory>
 +#include <sstream>
++#include <utility>
  
  using namespace std;
  using namespace gtsam;
-@@ -1217,6 +1220,324 @@ TEST(NonlinearOptimizer, DerivedGraphVir
+@@ -1217,6 +1226,771 @@ TEST(NonlinearOptimizer, DerivedGraphVir
  }
  
  /* ************************************************************************* */
@@ -233076,8 +233668,9 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  }
 +}
 +
-+// A fixed mixed-weight tree has a free gauge until we add the prior.
-+// QR provides the control independently of Cholesky roundoff.
++// A fixed mixed-weight tree has a free gauge until we add the prior. QR, and
++// Cholesky through its scaled eigenvalue check, reject it regardless of
++// roundoff.
 +TEST(NonlinearOptimizer, MixedWeightTreeWithAndWithoutPrior) {
 +  NonlinearFactorGraph graph;
 +  Values initial;
@@ -233090,7 +233683,8 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    initial.insert(i, Pose2(0.1 * step, -0.2, 0.05 * step));
 +  }
 +  GaussNewtonParams params;
-+  for (const auto solver : {"SEQUENTIAL_QR", "MULTIFRONTAL_QR"}) {
++  for (const auto solver : {"SEQUENTIAL_QR", "MULTIFRONTAL_QR",
++                            "SEQUENTIAL_CHOLESKY", "MULTIFRONTAL_CHOLESKY"}) {
 +    params.setLinearSolverType(solver);
 +    CHECK_EXCEPTION(GaussNewtonOptimizer(graph, initial, params).iterate(),
 +                    IndeterminateSystemException);
@@ -233173,6 +233767,451 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +}
 +
 +}  // namespace pivot_regression
++/* ************************************************************************* */
++
++/* ************************************************************************* */
++namespace scaled_eigenvalue_check {
++using symbol_shorthand::B;
++
++// Squared smallest singular value of the column-normalized Jacobian, i.e.,
++// lambda_min(D^{-1/2} H D^{-1/2}) without forming H. JacobiSVD returns only
++// min(rows, cols) values, so a wide Jacobian is reported as singular.
++double columnNormalizedSigmaMin2(const GaussianFactorGraph& linear,
++                                 const Ordering& ordering) {
++  Matrix jacobian = linear.jacobian(ordering).first;
++  if (jacobian.rows() < jacobian.cols()) return 0.0;
++  const Eigen::RowVectorXd norms = jacobian.colwise().norm();
++  jacobian.array().rowwise() /= norms.array();
++  const double smallest =
++      Eigen::JacobiSVD<Matrix>(jacobian).singularValues().minCoeff();
++  return smallest * smallest;
++}
++
++// b1 -(sigma 1e-4)- b0 -(sigma 1)- b2, with a prior on b2.
++NonlinearFactorGraph mixedWeightChain(double priorSigma) {
++  NonlinearFactorGraph graph;
++  graph.emplace_shared<BetweenFactor<double>>(
++      B(1), B(0), 1.0, noiseModel::Isotropic::Sigma(1, 1e-4));
++  graph.emplace_shared<BetweenFactor<double>>(
++      B(0), B(2), 1.0, noiseModel::Isotropic::Sigma(1, 1.0));
++  graph.addPrior(B(2), 0.3, noiseModel::Isotropic::Sigma(1, priorSigma));
++  return graph;
++}
++
++// Eliminating b1, b0, b2 gives a smallest normalized squared pivot of 1e-8
++// whether the prior sigma is 1 or 1e4, so the pivot checks pass both chains.
++// The scaled smallest eigenvalue separates them: 2.5e-9 for the anchored chain
++// and 5e-17 for the weakly anchored one, which Gauss-Newton and Dogleg reject
++// with Cholesky and solve with QR. The bound matches the column-normalized
++// Jacobian reference.
++TEST(NonlinearOptimizer, ScaledEigenvalueSeparatesEqualPivots) {
++  const Ordering ordering{B(1), B(0), B(2)};
++  Values initial;
++  initial.insert(B(1), 0.1);
++  initial.insert(B(0), -0.2);
++  initial.insert(B(2), 0.7);
++  for (const auto& [priorSigma, eigenvalue] :
++       {std::pair{1.0, 2.5e-9}, std::pair{1e4, 5e-17}}) {
++    const NonlinearFactorGraph graph = mixedWeightChain(priorSigma);
++    const auto linear = graph.linearize(initial);
++    const VectorValues diagonal =
++        internal::unconstrainedHessianDiagonal(*linear);
++    const double reference = columnNormalizedSigmaMin2(*linear, ordering);
++    EXPECT_DOUBLES_EQUAL(eigenvalue, reference, 1e-6 * eigenvalue);
++
++    const auto bayesNet =
++        linear->eliminateSequential(ordering, EliminatePreferCholesky);
++    const auto bayesTree =
++        linear->eliminateMultifrontal(ordering, EliminatePreferCholesky);
++    const double tolerance = GaussianBayesNet::choleskyPivotTolerance;
++    EXPECT_DOUBLES_EQUAL(1e-8, bayesNet->checkPivots(diagonal, tolerance),
++                         1e-12);
++    EXPECT_DOUBLES_EQUAL(1e-8, bayesTree->checkPivots(diagonal, tolerance),
++                         1e-12);
++    const double eigenvalueTolerance =
++        internal::ScaledEigenvalueCheck::choleskyTolerance;
++    EXPECT_DOUBLES_EQUAL(reference,
++                         internal::scaledSmallestEigenvalueBound(
++                             *bayesNet, diagonal, eigenvalueTolerance)
++                             .bound,
++                         1e-6 * reference);
++    EXPECT_DOUBLES_EQUAL(reference,
++                         internal::scaledSmallestEigenvalueBound(
++                             *bayesTree, diagonal, eigenvalueTolerance)
++                             .bound,
++                         1e-6 * reference);
++
++    GaussNewtonParams gaussNewtonParams;
++    gaussNewtonParams.setOrdering(ordering);
++    DoglegParams doglegParams;
++    doglegParams.setOrdering(ordering);
++    for (const std::string solver :
++         {"SEQUENTIAL_CHOLESKY", "MULTIFRONTAL_CHOLESKY", "SEQUENTIAL_QR",
++          "MULTIFRONTAL_QR"}) {
++      gaussNewtonParams.setLinearSolverType(solver);
++      doglegParams.setLinearSolverType(solver);
++      if (priorSigma > 1.0 && solver.find("CHOLESKY") != std::string::npos) {
++        CHECK_EXCEPTION(
++            GaussNewtonOptimizer(graph, initial, gaussNewtonParams).iterate(),
++            IndeterminateSystemException);
++        CHECK_EXCEPTION(DoglegOptimizer(graph, initial, doglegParams).iterate(),
++                        IndeterminateSystemException);
++      } else {
++        GaussNewtonOptimizer gaussNewton(graph, initial, gaussNewtonParams);
++        gaussNewton.iterate();
++        EXPECT(gaussNewton.error() < 1e-12);
++        DoglegOptimizer dogleg(graph, initial, doglegParams);
++        dogleg.iterate();
++        EXPECT(dogleg.error() < graph.error(initial));
++      }
++    }
++  }
++
++  // At the pivot trigger nothing is computed, since no diagonal entry is a
++  // tiny share of the sum (the smallest is 5e-9 of it).
++  const auto linear = mixedWeightChain(1e4).linearize(initial);
++  const VectorValues diagonal = internal::unconstrainedHessianDiagonal(*linear);
++  const auto bayesNet =
++      linear->eliminateSequential(ordering, EliminatePreferCholesky);
++  const double tolerance = internal::ScaledEigenvalueCheck::choleskyTolerance;
++  internal::checkScaledSmallestEigenvalue(
++      *bayesNet, diagonal, internal::ScaledEigenvalueCheck::trigger, tolerance);
++  CHECK_EXCEPTION(internal::checkScaledSmallestEigenvalue(*bayesNet, diagonal,
++                                                          1e-8, tolerance),
++                  IndeterminateSystemException);
++}
++
++// With a prior sigma of 1e10 the chain's scaled smallest eigenvalue, 5e-29, is
++// below the QR tolerance (64 eps)^2 although every normalized QR pivot is at
++// least 1e-20, so only the bound on the QR factor rejects it. QR still solves
++// the chain with a prior sigma of 1e9, where the eigenvalue is 5e-27.
++TEST(NonlinearOptimizer, ScaledEigenvalueBoundsQRFactors) {
++  const Ordering ordering{B(1), B(0), B(2)};
++  Values initial;
++  initial.insert(B(1), 0.1);
++  initial.insert(B(0), -0.2);
++  initial.insert(B(2), 0.7);
++  for (const auto& [priorSigma, eigenvalue] :
++       {std::pair{1e9, 5e-27}, std::pair{1e10, 5e-29}}) {
++    const NonlinearFactorGraph graph = mixedWeightChain(priorSigma);
++    const auto linear = graph.linearize(initial);
++    const VectorValues diagonal =
++        internal::unconstrainedHessianDiagonal(*linear);
++    const double reference = columnNormalizedSigmaMin2(*linear, ordering);
++    EXPECT_DOUBLES_EQUAL(eigenvalue, reference, 1e-3 * eigenvalue);
++
++    const auto bayesNet = linear->eliminateSequential(ordering, EliminateQR);
++    const auto bayesTree = linear->eliminateMultifrontal(ordering, EliminateQR);
++    const double tolerance = GaussianBayesNet::qrPivotTolerance;
++    EXPECT(bayesNet->checkPivots(diagonal, tolerance) > 1e6 * tolerance);
++    EXPECT(bayesTree->checkPivots(diagonal, tolerance) > 1e6 * tolerance);
++    const double eigenvalueTolerance =
++        internal::ScaledEigenvalueCheck::qrTolerance;
++    EXPECT_DOUBLES_EQUAL(reference,
++                         internal::scaledSmallestEigenvalueBound(
++                             *bayesNet, diagonal, eigenvalueTolerance)
++                             .bound,
++                         1e-3 * reference);
++    EXPECT_DOUBLES_EQUAL(reference,
++                         internal::scaledSmallestEigenvalueBound(
++                             *bayesTree, diagonal, eigenvalueTolerance)
++                             .bound,
++                         1e-3 * reference);
++
++    GaussNewtonParams gaussNewtonParams;
++    gaussNewtonParams.setOrdering(ordering);
++    DoglegParams doglegParams;
++    doglegParams.setOrdering(ordering);
++    for (const auto solver : {"SEQUENTIAL_QR", "MULTIFRONTAL_QR"}) {
++      gaussNewtonParams.setLinearSolverType(solver);
++      doglegParams.setLinearSolverType(solver);
++      if (priorSigma > 1e9) {
++        CHECK_EXCEPTION(
++            GaussNewtonOptimizer(graph, initial, gaussNewtonParams).iterate(),
++            IndeterminateSystemException);
++        CHECK_EXCEPTION(DoglegOptimizer(graph, initial, doglegParams).iterate(),
++                        IndeterminateSystemException);
++      } else {
++        GaussNewtonOptimizer gaussNewton(graph, initial, gaussNewtonParams);
++        gaussNewton.iterate();
++        EXPECT(gaussNewton.error() < 1e-12);
++        DoglegOptimizer dogleg(graph, initial, doglegParams);
++        dogleg.iterate();
++        EXPECT(dogleg.error() < graph.error(initial));
++      }
++    }
++  }
++}
++
++// The unanchored tree from MixedWeightTreeWithAndWithoutPrior is singular at
++// every linearization point, but roundoff lets its pivots pass at some (5 of
++// these 64 with GCC 13 on x86-64). Gauss-Newton and Dogleg must reject all of
++// them with Cholesky.
++TEST(NonlinearOptimizer, MixedWeightTreeRejectedNearItsLinearizationPoint) {
++  NonlinearFactorGraph graph;
++  for (size_t i = 1; i <= 5; ++i) {
++    graph.emplace_shared<BetweenFactor<Pose2>>(
++        (i - 1) / 2, i, Pose2(1, 0.1, 0.2),
++        noiseModel::Isotropic::Sigma(3, i % 2 ? 1.0 : 1e-4));
++  }
++  // A linear congruential sequence gives the same offsets on every platform.
++  std::uint64_t state = 1;
++  const auto offset = [&state]() {
++    state = state * 6364136223846793005ULL + 1442695040888963407ULL;
++    return 2e-3 * (static_cast<double>(state >> 11) * 0x1p-53 - 0.5);
++  };
++  GaussNewtonParams gaussNewtonParams;
++  DoglegParams doglegParams;
++  for (size_t point = 0; point < 64; ++point) {
++    Values initial;
++    for (size_t i = 0; i <= 5; ++i) {
++      const double step = static_cast<double>(i);
++      const double x = 0.1 * step + offset();
++      const double y = -0.2 + offset();
++      const double theta = 0.05 * step + offset();
++      initial.insert(i, Pose2(x, y, theta));
++    }
++    for (const auto solver : {"SEQUENTIAL_CHOLESKY", "MULTIFRONTAL_CHOLESKY"}) {
++      gaussNewtonParams.setLinearSolverType(solver);
++      doglegParams.setLinearSolverType(solver);
++      CHECK_EXCEPTION(
++          GaussNewtonOptimizer(graph, initial, gaussNewtonParams).iterate(),
++          IndeterminateSystemException);
++      CHECK_EXCEPTION(DoglegOptimizer(graph, initial, doglegParams).iterate(),
++                      IndeterminateSystemException);
++    }
++  }
++}
++
++// The flat triangular solves behind the bound agree with Bayes net and Bayes
++// tree back-substitution on a mixed-weight Pose2 loop with several cliques.
++// Each estimate is an upper bound on lambda_min(S), and the Rayleigh-Ritz
++// estimate, forced here with an infinite margin, is at least as tight.
++TEST(NonlinearOptimizer, ScaledEigenvalueSolvesMatchBackSubstitution) {
++  NonlinearFactorGraph graph;
++  Values initial;
++  for (size_t i = 0; i < 8; ++i) {
++    const double angle = 0.25 * M_PI * static_cast<double>(i);
++    initial.insert(i, Pose2(std::cos(angle), std::sin(angle), angle));
++    graph.emplace_shared<BetweenFactor<Pose2>>(
++        i, (i + 1) % 8, Pose2(0.7, 0.1, 0.25 * M_PI),
++        noiseModel::Isotropic::Sigma(3, i % 2 ? 1.0 : 1e-3));
++  }
++  graph.emplace_shared<BetweenFactor<Pose2>>(
++      0, 4, Pose2(-2.0, 0.1, M_PI), noiseModel::Isotropic::Sigma(3, 0.1));
++  graph.addPrior(0, initial.at<Pose2>(0),
++                 noiseModel::Isotropic::Sigma(3, 0.01));
++  const auto linear = graph.linearize(initial);
++  const VectorValues diagonal = internal::unconstrainedHessianDiagonal(*linear);
++  const Ordering ordering = Ordering::Colamd(*linear);
++  const auto bayesNet =
++      linear->eliminateSequential(ordering, EliminatePreferCholesky);
++  const auto bayesTree =
++      linear->eliminateMultifrontal(ordering, EliminatePreferCholesky);
++  const double reference = columnNormalizedSigmaMin2(*linear, ordering);
++  const double tolerance = internal::ScaledEigenvalueCheck::choleskyTolerance;
++
++  const auto check = [&](const auto& factorization) {
++    const internal::ScaledFactor factor(
++        internal::eliminationOrder(factorization), diagonal);
++    LONGS_EQUAL(1, factor.componentCount);
++    VectorValues values;
++    Vector flat(factor.sqrtDiagonal.size());
++    factor.forEachVariable(
++        [&](Key key, DenseIndex offset, DenseIndex dimension, size_t) {
++          Vector value(dimension);
++          for (DenseIndex i = 0; i < dimension; ++i)
++            value(i) = internal::inverseIterationStart(key, i);
++          values.emplace(key, value);
++          flat.segment(offset, dimension) = value;
++        });
++    Vector transposed = flat, solved = flat;
++    factor.solveTranspose(transposed);
++    factor.solve(solved);
++    const VectorValues expectedTransposed =
++        factorization.backSubstituteTranspose(values);
++    const VectorValues expectedSolved = factorization.backSubstitute(values);
++    Vector flatTransposed(flat.size()), flatSolved(flat.size());
++    factor.forEachVariable([&](Key key, DenseIndex offset, DenseIndex dimension,
++                               size_t) {
++      flatTransposed.segment(offset, dimension) = expectedTransposed.at(key);
++      flatSolved.segment(offset, dimension) = expectedSolved.at(key);
++    });
++    EXPECT((transposed - flatTransposed).norm() <=
++           1e-9 * flatTransposed.norm());
++    EXPECT((solved - flatSolved).norm() <= 1e-9 * flatSolved.norm());
++
++    const double twoSteps = internal::scaledSmallestEigenvalueBound(
++                                factorization, diagonal, tolerance)
++                                .bound;
++    const double refined = internal::scaledSmallestEigenvalueBound(
++                               factorization, diagonal, tolerance,
++                               std::numeric_limits<double>::infinity())
++                               .bound;
++    EXPECT(twoSteps >= reference * (1.0 - 1e-9));
++    EXPECT(refined >= reference * (1.0 - 1e-9));
++    EXPECT(refined <= twoSteps * (1.0 + 1e-12));
++  };
++  check(*bayesNet);
++  check(*bayesTree);
++}
++
++// A hard constraint leaves its component's scaled system undefined, so the
++// estimate skips that component, here the whole graph.
++TEST(NonlinearOptimizer, ScaledEigenvalueSkipsHardConstraints) {
++  GaussianFactorGraph linear;
++  linear.add(B(0), I_1x1, Vector1(0.0), noiseModel::Constrained::All(1));
++  linear.add(B(0), I_1x1, B(1), -I_1x1, Vector1(0.0),
++             noiseModel::Unit::Create(1));
++  const VectorValues diagonal = internal::unconstrainedHessianDiagonal(linear);
++  const auto bayesNet =
++      linear.eliminateSequential(Ordering{B(0), B(1)}, EliminatePreferCholesky);
++  EXPECT(std::isinf(internal::scaledSmallestEigenvalueBound(
++                        *bayesNet, diagonal,
++                        internal::ScaledEigenvalueCheck::choleskyTolerance)
++                        .bound));
++}
++
++// Scalar chain keys[0] - keys[1] - ... with one measurement of 1 per edge.
++void addScalarChain(NonlinearFactorGraph& graph, Values& initial,
++                    const std::vector<Key>& keys,
++                    const std::vector<double>& sigmas) {
++  const double starts[] = {0.1, -0.2, 0.7, 1.3};
++  for (size_t i = 0; i < keys.size(); ++i)
++    if (!initial.exists(keys[i])) initial.insert(keys[i], starts[i % 4]);
++  for (size_t i = 0; i + 1 < keys.size(); ++i) {
++    graph.emplace_shared<BetweenFactor<double>>(
++        keys[i], keys[i + 1], 1.0, noiseModel::Isotropic::Sigma(1, sigmas[i]));
++  }
++}
++
++// How many of Gauss-Newton and Dogleg, with sequential and multifrontal
++// Cholesky, accept the graph.
++size_t choleskyAccepts(const NonlinearFactorGraph& graph, const Values& initial,
++                       const Ordering& ordering) {
++  size_t accepted = 0;
++  GaussNewtonParams gaussNewtonParams;
++  gaussNewtonParams.setOrdering(ordering);
++  DoglegParams doglegParams;
++  doglegParams.setOrdering(ordering);
++  for (const auto solver : {"SEQUENTIAL_CHOLESKY", "MULTIFRONTAL_CHOLESKY"}) {
++    gaussNewtonParams.setLinearSolverType(solver);
++    doglegParams.setLinearSolverType(solver);
++    try {
++      GaussNewtonOptimizer(graph, initial, gaussNewtonParams).iterate();
++      ++accepted;
++    } catch (const IndeterminateSystemException&) {
++    }
++    try {
++      DoglegOptimizer(graph, initial, doglegParams).iterate();
++      ++accepted;
++    } catch (const IndeterminateSystemException&) {
++    }
++  }
++  return accepted;
++}
++
++// The estimate for a sequential Cholesky factor of the graph at initial.
++internal::ScaledEigenvalueBound sequentialBound(
++    const NonlinearFactorGraph& graph, const Values& initial,
++    const Ordering& ordering) {
++  const auto linear = graph.linearize(initial);
++  return internal::scaledSmallestEigenvalueBound(
++      *linear->eliminateSequential(ordering, EliminatePreferCholesky),
++      internal::unconstrainedHessianDiagonal(*linear),
++      internal::ScaledEigenvalueCheck::choleskyTolerance);
++}
++
++// Two independent scalar chains eliminated in the order 9, k, 2, 3, 4, 5. The
++// first is anchored only by a prior with sigma 1e4, so its scaled smallest
++// eigenvalue is 5e-17; the second's is 1.2e-15, just above the tolerance. One
++// estimate over both components let the second hide the first for some names
++// k (four of these with GCC 13 on x86-64), so each component is now estimated
++// on its own, and the weak chain's estimate is the same with or without the
++// second chain.
++TEST(NonlinearOptimizer, ScaledEigenvalueIgnoresVariableNames) {
++  for (Key k = 1; k <= 400; ++k) {
++    if (k == 2 || k == 3 || k == 4 || k == 5 || k == 9) continue;
++    NonlinearFactorGraph weak;
++    Values weakInitial;
++    addScalarChain(weak, weakInitial, {9, k, 2}, {1e-4, 1.0});
++    weak.addPrior(Key{2}, 0.3, noiseModel::Isotropic::Sigma(1, 1e4));
++    NonlinearFactorGraph both = weak;
++    Values initial = weakInitial;
++    addScalarChain(both, initial, {3, 4, 5}, {1e-4, 1.0});
++    both.addPrior(Key{5}, 0.3, noiseModel::Isotropic::Sigma(1, 2000.0));
++    LONGS_EQUAL(0, choleskyAccepts(both, initial, Ordering{9, k, 2, 3, 4, 5}));
++    if (k == 1 || k == 11)
++      LONGS_EQUAL(0, choleskyAccepts(weak, weakInitial, Ordering{9, k, 2}));
++    const auto alone = sequentialBound(weak, weakInitial, Ordering{9, k, 2});
++    const auto together =
++        sequentialBound(both, initial, Ordering{9, k, 2, 3, 4, 5});
++    EXPECT(together.bound == alone.bound);
++    EXPECT(together.weakest == alone.weakest);
++  }
++}
++
++// The same two modes within one connected graph: the chains are joined by an
++// edge with sigma 2000 and nothing is anchored, so the graph translates freely
++// and the chains move against each other at a scaled eigenvalue near 1.2e-15.
++// Two inverse-iteration steps settled on that second mode for some names (10
++// of these with GCC 13 on x86-64); the Rayleigh-Ritz estimate that runs near
++// the tolerance finds the free translation.
++TEST(NonlinearOptimizer, ScaledEigenvalueFindsFreeModeNextToBorderlineMode) {
++  for (Key k = 1; k <= 400; ++k) {
++    if (k == 2 || k == 3 || k == 4 || k == 5 || k == 9) continue;
++    NonlinearFactorGraph graph;
++    Values initial;
++    addScalarChain(graph, initial, {9, k, 2}, {1.0 / 8192, 1.0});
++    graph.emplace_shared<BetweenFactor<double>>(
++        9, k, 1.0, noiseModel::Isotropic::Sigma(1, 1.0 / 8192));
++    addScalarChain(graph, initial, {3, 4, 5}, {1e-4, 1.0});
++    graph.emplace_shared<BetweenFactor<double>>(
++        2, 3, 1.0, noiseModel::Isotropic::Sigma(1, 2000.0));
++    LONGS_EQUAL(0, choleskyAccepts(graph, initial, Ordering{9, k, 2, 3, 4, 5}));
++  }
++}
++
++// A hard constraint leaves only its own component out of the estimate.
++TEST(NonlinearOptimizer, ScaledEigenvalueIgnoresUnrelatedHardConstraint) {
++  NonlinearFactorGraph graph;
++  Values initial;
++  addScalarChain(graph, initial, {9, 1, 2}, {1e-4, 1.0});
++  graph.addPrior(Key{2}, 0.3, noiseModel::Isotropic::Sigma(1, 1e4));
++  graph.addPrior(Key{100}, 0.0, noiseModel::Constrained::All(1));
++  initial.insert(Key{100}, 0.0);
++  const Ordering ordering{9, 1, 2, 100};
++  LONGS_EQUAL(0, choleskyAccepts(graph, initial, ordering));
++
++  const auto linear = graph.linearize(initial);
++  const auto bayesNet =
++      linear->eliminateSequential(ordering, EliminatePreferCholesky);
++  const VectorValues diagonal = internal::unconstrainedHessianDiagonal(*linear);
++  const internal::ScaledFactor factor(internal::eliminationOrder(*bayesNet),
++                                      diagonal);
++  LONGS_EQUAL(1, factor.componentCount);
++  LONGS_EQUAL(3, factor.sqrtDiagonal.size());
++}
++
++// A four-position chain without a prior whose normalized pivots all stay
++// above the pivot trigger (4.7e-6 with GCC 13 on x86-64) because its weights
++// span ten orders of magnitude. Its smallest diagonal entry is 1.4e-11 of the
++// diagonal's sum, so the share trigger runs the check. The sigmas come from a
++// random search and need full precision to reproduce those pivots.
++TEST(NonlinearOptimizer, ScaledEigenvalueRunsForWideDiagonalSpread) {
++  NonlinearFactorGraph graph;
++  Values initial;
++  addScalarChain(
++      graph, initial, {0, 1, 2, 3},
++      {0.6436241922483306, 0.0013906438992575892, 3.359544475521208e-06});
++  const VectorValues diagonal =
++      internal::unconstrainedHessianDiagonal(*graph.linearize(initial));
++  EXPECT(internal::smallestDiagonalShare(diagonal) <
++         internal::ScaledEigenvalueCheck::diagonalShareTrigger);
++  LONGS_EQUAL(0, choleskyAccepts(graph, initial, Ordering{2, 3, 1, 0}));
++}
++
++}  // namespace scaled_eigenvalue_check
 +/* ************************************************************************* */
 +
 +// Well-posed Pose3 graphs at 200 m and 1 km baselines (#2903) converge cleanly
