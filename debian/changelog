@@ -1,10 +1,29 @@
-gtsam (4.3.0-0ubuntu14~132.gbp689f8a) UNRELEASED; urgency=medium
+gtsam (4.3.0-0ubuntu14~133.gbpbef548) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @bef5485bee32f09b1bef05660ca128afefec3d91 **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @689f8ad09813d3de9e96b6c88814cf23225a632d **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Wed, 16 Dec 2026 12:56:11 +0000
+  [ Varun Agrawal ]
+  * Set GTSAM_BUILD_WITH_MARCH_NATIVE to OFF in GtsamBuildTypes.cmake so that it matches the default in HandleGeneralOptions.cmake
+  * kill spurious declaration of GTSAM_BUILD_WITH_MARCH_NATIVE
+
+  [ Bayram Gök ]
+  * Compose manifold, Lie group and Galilean IMU intervals without replay
+  * Check merged IMU bias Jacobians against reintegration
+  * Move IMU interval merging into the preintegration backends
+  * Keep combined measurements from merging intervals
+
+  [ dellaert@gmail.com ]
+  * Fix CUDA dense batch pivot test for shared cutoff
+  * Wrap IMU interval and factor merging
+  * Reject null factors in IMU merge
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Thu, 17 Dec 2026 02:09:34 +0000
 
 gtsam (4.3.0-0ubuntu14~131.gbp97b9ac) resolute; urgency=medium
 

@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Borglab Builder <borglab.launchpad@gmail.com>
-Date: Dec, 16 2026 12:53:43 +0000
+Date: Dec, 17 2026 02:09:35 +0000
 Subject: [PATCH] <short summary of the patch>
 
 TODO: Put a short summary on the line above and replace this paragraph
@@ -2036,6 +2036,14 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
  if(MSVC)
    # Common to all configurations:
+@@ -231,7 +228,6 @@ if(${CMAKE_CXX_COMPILER_ID} STREQUAL "Cl
+ endif()
+ 
+ if ((NOT MSVC) AND (NOT QNX))
+-  option(GTSAM_BUILD_WITH_MARCH_NATIVE  "Enable/Disable building with all instructions supported by native architecture (binary may not be portable!)" ON)
+   if(GTSAM_BUILD_WITH_MARCH_NATIVE)
+     # Check if Apple OS and compiler is [Apple]Clang
+     if(APPLE AND (${CMAKE_CXX_COMPILER_ID} MATCHES "^(Apple)?Clang$"))
 --- gtsam-4.3.0.orig/cmake/GtsamMakeConfigFile.cmake
 +++ gtsam-4.3.0/cmake/GtsamMakeConfigFile.cmake
 @@ -5,11 +5,12 @@ set(GTSAM_CONFIG_TEMPLATE_PATH ${CMAKE_C
@@ -80270,7 +80278,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  #include <gtsam/inference/Symbol.h>
  #include <gtsam/linear/cuda/DeviceSparseSpdSystem.h>
  #include <gtsam/linear/cuda/LinearSolver.h>
-@@ -302,7 +304,105 @@ TEST(LinearSolverSession, DispatchesDens
+@@ -302,7 +304,106 @@ TEST(LinearSolverSession, DispatchesDens
    LONGS_EQUAL(1, session.stats().solveCount);
  }
  
@@ -80282,7 +80290,8 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  firstRhs.upload({8.0});
 +  secondMatrix.upload({1.0});
 +  secondRhs.upload({3.0});
-+  reference.upload({1e10});
++  // The second pivot's normalized square is 1e-14, below the 2^-36 cutoff.
++  reference.upload({1e14});
 +  const DenseSpdSystemView first{1, 1, firstMatrix.data(), firstRhs.data()};
 +  const DenseSpdSystemView second{1, 1, secondMatrix.data(), secondRhs.data(),
 +                                  reference.data()};
@@ -80376,7 +80385,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  // Verifies LinearSolverSession::DispatchesOrderedSparsePreparedSystem.
  TEST(LinearSolverSession, DispatchesOrderedSparsePreparedSystem) {
    DeviceSparseSpdSystem system;
-@@ -328,6 +428,37 @@ TEST(LinearSolverSession, DispatchesOrde
+@@ -328,6 +429,37 @@ TEST(LinearSolverSession, DispatchesOrde
  }  // namespace linear_solver_fixture
  /* ************************************************************************* */
  
@@ -83709,6 +83718,23 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
        covariance->block<3, 3>(3 * column, 3 * row) =
            covariance->block<3, 3>(3 * row, 3 * column).transpose();
      }
+--- gtsam-4.3.0.orig/gtsam/navigation/CombinedImuFactor.h
++++ gtsam-4.3.0/gtsam/navigation/CombinedImuFactor.h
+@@ -133,6 +133,14 @@ class GTSAM_EXPORT PreintegratedCombined
+ 
+   /// const reference to params, shadows definition in base class
+   Params& p() const { return *std::static_pointer_cast<Params>(this->p_); }
++
++  /**
++   * Hide the backend's interval merge. It updates the motion but not the
++   * 15x15 covariance with its bias random walk, so merging combined
++   * measurements is not supported.
++   */
++  template <class... Args>
++  void mergeWith(Args&&...) = delete;
+   /// @}
+ 
+   /// @name Access instance variables
 --- gtsam-4.3.0.orig/gtsam/navigation/DopplerFactor.cpp
 +++ gtsam-4.3.0/gtsam/navigation/DopplerFactor.cpp
 @@ -17,14 +17,169 @@
@@ -85473,24 +85499,85 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    /**
 --- gtsam-4.3.0.orig/gtsam/navigation/GalileanPreintegration.cpp
 +++ gtsam-4.3.0/gtsam/navigation/GalileanPreintegration.cpp
-@@ -91,7 +91,7 @@ void GalileanPreintegration::update(cons
+@@ -19,6 +19,8 @@
+ #include <gtsam/base/MatrixConstants.h>
+ #include <gtsam/navigation/GalileanPreintegration.h>
+ 
++#include <stdexcept>
++
+ namespace gtsam {
+ 
+ //------------------------------------------------------------------------------
+@@ -36,6 +38,26 @@ void GalileanPreintegration::resetIntegr
+ }
+ 
+ //------------------------------------------------------------------------------
++void GalileanPreintegration::mergeWith(const GalileanPreintegration& pim12,
++                                       Matrix9* H1, Matrix9* H2) {
++  if (!matchesParamsWith(pim12)) {
++    throw std::domain_error(
++        "Cannot merge pre-integrated measurements with different params");
++  }
++  if (biasHat_.vector() != pim12.biasHat_.vector()) {
++    throw std::domain_error("IMU intervals must share a bias linearization");
++  }
++
++  // Both bias Jacobians are right corrections, so the earlier one is
++  // transported by the same adjoint as the mean.
++  Matrix10 transition;
++  preintMatrix_ = internal::composeIntervals(preintMatrix_, pim12.preintMatrix_,
++                                             H1, H2, &transition);
++  biasJacobian_ = transition * biasJacobian_ + pim12.biasJacobian_;
++  deltaTij_ += pim12.deltaTij_;
++}
++
++//------------------------------------------------------------------------------
+ void GalileanPreintegration::updateGal3(const Vector3& measuredAcc,
+                                         const Vector3& measuredOmega, double dt,
+                                         Matrix10* A, Matrix106* B) {
+@@ -90,22 +112,15 @@ void GalileanPreintegration::update(cons
+   Matrix106 galInput;
    updateGal3(measuredAcc, measuredOmega, dt, &galTransition, &galInput);
  
-   constexpr int kGal3BlockForNavState[3] = {0, 6, 3};
+-  constexpr int kGal3BlockForNavState[3] = {0, 6, 3};
 -  for (int row = 0; row < 3; ++row) {
+-    const int galRow = kGal3BlockForNavState[row];
++  if (A) *A = internal::navStateBlocks(galTransition);
 +  for (Eigen::Index row = 0; row < 3; ++row) {
-     const int galRow = kGal3BlockForNavState[row];
++    const int galRow = internal::kGal3BlockForNavState[row];
      if (B) {
        B->block<3, 3>(3 * row, 0) = galInput.block<3, 3>(galRow, 0);
-@@ -100,7 +100,7 @@ void GalileanPreintegration::update(cons
+     }
+     if (C) {
        C->block<3, 3>(3 * row, 0) = galInput.block<3, 3>(galRow, 3);
      }
-     if (A) {
+-    if (A) {
 -      for (int column = 0; column < 3; ++column) {
-+      for (Eigen::Index column = 0; column < 3; ++column) {
-         const int galColumn = kGal3BlockForNavState[column];
-         A->block<3, 3>(3 * row, 3 * column) =
-             galTransition.block<3, 3>(galRow, galColumn);
+-        const int galColumn = kGal3BlockForNavState[column];
+-        A->block<3, 3>(3 * row, 3 * column) =
+-            galTransition.block<3, 3>(galRow, galColumn);
+-      }
+-    }
+   }
+ }
+ 
+--- gtsam-4.3.0.orig/gtsam/navigation/GalileanPreintegration.h
++++ gtsam-4.3.0/gtsam/navigation/GalileanPreintegration.h
+@@ -100,6 +100,14 @@ class GTSAM_EXPORT GalileanPreintegratio
+   /** Reset the mean, elapsed time, and bias Jacobian. */
+   void resetIntegration() override;
+ 
++  /**
++   * Append the consecutive, independent interval `pim12` to this one.
++   * Both must share parameters and bias linearization point. H1 and H2 are
++   * the Jacobians of the merged increment with respect to the two intervals,
++   * in the NavState chart of the stored covariance; H2 is the identity.
++   */
++  void mergeWith(const GalileanPreintegration& pim12, Matrix9* H1, Matrix9* H2);
++
+   void print(const std::string& s = "GalileanPreintegration") const override;
+   bool equals(const GalileanPreintegration& other, double tol = 1e-9) const;
+ 
 --- gtsam-4.3.0.orig/gtsam/navigation/GnssCommon.cpp
 +++ gtsam-4.3.0/gtsam/navigation/GnssCommon.cpp
 @@ -8,7 +8,9 @@
@@ -86132,6 +86219,274 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +    : public Testable<HeadingFactorCalib<VALUE>> {};
 +
 +}  // namespace gtsam
+--- gtsam-4.3.0.orig/gtsam/navigation/ImuFactor.h
++++ gtsam-4.3.0/gtsam/navigation/ImuFactor.h
+@@ -30,7 +30,9 @@
+ #include <gtsam/nonlinear/NoiseModelFactorN.h>
+ #include <gtsam/nonlinear/NonlinearFactor.h>
+ 
++#include <stdexcept>
+ #include <type_traits>  // For std::is_same, std::enable_if
++#include <utility>      // For std::declval
+ 
+ namespace gtsam {
+ 
+@@ -63,6 +65,18 @@ typedef ManifoldPreintegration DefaultPr
+  *     Robotics: Science and Systems (RSS), 2015.
+  */
+ 
++namespace internal {
++/// Detects backends that append a consecutive interval with mergeWith.
++template <class Backend, class = void>
++struct HasIntervalMerge : std::false_type {};
++
++template <class Backend>
++struct HasIntervalMerge<
++    Backend, std::void_t<decltype(std::declval<Backend&>().mergeWith(
++                 std::declval<const Backend&>(), std::declval<Matrix9*>(),
++                 std::declval<Matrix9*>()))>> : std::true_type {};
++}  // namespace internal
++
+ /**
+  * PreintegratedImuMeasurements accumulates (integrates) the IMU measurements
+  * (rotation rates and accelerations) and the corresponding covariance matrix.
+@@ -207,20 +221,45 @@ public:
+     return physicalChart * preintMeasCov_ * physicalChart.transpose();
+   }
+ 
+-  /// Merge in a different set of measurements and update bias derivatives accordingly
+-  /// This method is specific to TangentPreintegration backend.
++  /**
++   * Append the consecutive, statistically independent interval `pim12`.
++   *
++   * The backend merges the increment and its bias derivatives, and returns
++   * the Jacobians H1 and H2 of the merged increment with respect to the two
++   * intervals, in the coordinates of the stored covariance. The covariance is
++   * then propagated as H1 P01 H1^T + H2 P12 H2^T. H1 and H2 must not be null.
++   */
+   template <typename PB = PreintegrationType,
+-             // This method is only callable when PreintegrationType is TangentPreintegration.
+-             typename = typename std::enable_if<std::is_same<PB, TangentPreintegration>::value>::type>
+-  void mergeWith(const PreintegratedImuMeasurementsT<TangentPreintegration>& pim12, Matrix9* H1, Matrix9* H2) {
+-    // The `this->PreintegrationType::mergeWith` implies calling TangentPreintegration's mergeWith.
+-    // Since pim12 is PreintegratedImuMeasurementsT<TangentPreintegration>, it is a TangentPreintegration.
++            typename = std::enable_if_t<internal::HasIntervalMerge<PB>::value>>
++  void mergeWith(const PreintegratedImuMeasurementsT& pim12, Matrix9* H1,
++                 Matrix9* H2) {
+     this->PreintegrationType::mergeWith(pim12, H1, H2);
+     // NOTE(gareth): Temporary P is needed as of Eigen 3.3
+     const Matrix9 P = *H1 * preintMeasCov_ * H1->transpose();
+     preintMeasCov_ = P + *H2 * pim12.preintMeasCov_ * H2->transpose();
+   }
+ 
++  /**
++   * Compose consecutive, statistically independent intervals 0-1 and 1-2.
++   * Both must share the same parameters. Manifold, Lie group and Galilean
++   * increments require identical bias linearization points. The tangent
++   * backend retains its first-order bias adjustment and sensor restriction.
++   */
++  template <typename PB = PreintegrationType,
++            typename = std::enable_if_t<internal::HasIntervalMerge<PB>::value>>
++  static PreintegratedImuMeasurementsT Merge(
++      const PreintegratedImuMeasurementsT& pim01,
++      const PreintegratedImuMeasurementsT& pim12) {
++    if (!pim01.matchesParamsWith(pim12)) {
++      throw std::domain_error(
++          "Cannot merge PreintegratedImuMeasurements with different params");
++    }
++    PreintegratedImuMeasurementsT pim02 = pim01;
++    Matrix9 H1, H2;
++    pim02.mergeWith(pim12, &H1, &H2);
++    return pim02;
++  }
++
+  private:
+ #if GTSAM_ENABLE_BOOST_SERIALIZATION  ///
+   /// Serialization function
+@@ -234,6 +273,19 @@ public:
+ #endif
+ };
+ 
++namespace internal {
++/// Ordinary PIMs whose backend can append an interval (not combined PIMs).
++template <class PIM>
++struct SupportsImuMerge : std::false_type {};
++
++template <class Backend>
++struct SupportsImuMerge<PreintegratedImuMeasurementsT<Backend>>
++    : HasIntervalMerge<Backend> {};
++
++template <class PIM>
++inline constexpr bool supportsImuMerge = SupportsImuMerge<PIM>::value;
++}  // namespace internal
++
+ // For backward compatibility (so that the compiler flag GTSAM_TANGENT_PREINTEGRATION still
+ // controls which class PreintegratedImuMeasurements uses):
+ using PreintegratedImuMeasurements = PreintegratedImuMeasurementsT<DefaultPreintegrationType>;
+@@ -354,78 +406,45 @@ public:
+                         OptionalMatrixType H3, OptionalMatrixType H4,
+                         OptionalMatrixType H5) const override;
+ 
+-  /// Merge two pre-integrated measurement classes
++  /// Forward to PreintegratedImuMeasurementsT::Merge, kept for compatibility.
+   template <typename MethodPIMArg = PIM,
+-    // This method is only callable when PIM is PreintegratedImuMeasurementsT<TangentPreintegration>.
+-    typename = typename std::enable_if<
+-        std::is_same<MethodPIMArg, PreintegratedImuMeasurementsT<TangentPreintegration>>::value
+-    >::type
+-  >
+-  static MethodPIMArg Merge(
+-    const MethodPIMArg& pim01,
+-    const MethodPIMArg& pim12
+-  ) {
+-    // When this template is instantiated:
+-    // 1. MethodPIMArg = PIM. It's mirrored to avoid error C7637 from strict compilers.
+-    // 2. The SFINAE condition ensures MethodPIMArg IS PreintegratedImuMeasurementsT<TangentPreintegration>.
+-    // So, arguments are const PreintegratedImuMeasurementsT<TangentPreintegration>&
+-    // and return is PreintegratedImuMeasurementsT<TangentPreintegration>.
+-
+-    if (!pim01.matchesParamsWith(pim12))
+-      throw std::domain_error(
+-          "Cannot merge PreintegratedImuMeasurements with different params");
+-
+-    if (pim01.p_->body_P_sensor)
+-      throw std::domain_error(
+-          "Cannot merge PreintegratedImuMeasurements with sensor pose yet");
+-
+-    // the bias for the merged factor will be the bias from 01
+-    MethodPIMArg pim02 = pim01;
+-
+-    Matrix9 H1, H2;
+-    pim02.mergeWith(pim12, &H1, &H2);
+-
+-    return pim02;
++            typename = std::enable_if_t<internal::supportsImuMerge<MethodPIMArg>>>
++  static MethodPIMArg Merge(const MethodPIMArg& pim01,
++                            const MethodPIMArg& pim12) {
++    return MethodPIMArg::Merge(pim01, pim12);
+   }
+ 
+-  /// Merge two factors
+-  template <
+-    typename MethodPIMArg = PIM,
+-    // This method is only callable when PIM is PreintegratedImuMeasurementsT<TangentPreintegration>.
+-    typename = typename std::enable_if<
+-        std::is_same<MethodPIMArg, PreintegratedImuMeasurementsT<TangentPreintegration>>::value
+-    >::type
+-  >
++  /**
++   * Compose consecutive factors sharing the same bias key.
++   * Throws std::invalid_argument if either factor is null.
++   * With a nonzero omegaCoriolis, the merged factor freezes its covariance at
++   * the attitude predicted from identity at biasHat(), as the compatibility
++   * constructor does. If a nominal initial state is known, merge the
++   * measurements instead, predict the endpoint attitude and pass it to the
++   * factor constructor taking predictedAttitude. This matches a serial
++   * factor built at that attitude.
++   */
++  template <typename MethodPIMArg = PIM,
++            typename = std::enable_if_t<internal::supportsImuMerge<MethodPIMArg>>>
+   static typename ImuFactorT<MethodPIMArg>::shared_ptr Merge(
+-    const typename ImuFactorT<MethodPIMArg>::shared_ptr& f01,
+-    const typename ImuFactorT<MethodPIMArg>::shared_ptr& f12
+-  ) {
+-    // When this template is instantiated:
+-    // 1. MethodPIMArg = PIM. It's mirrored to avoid error C7637 from strict compilers.
+-    // 2. The SFINAE condition ensures MethodPIMArg IS PreintegratedImuMeasurementsT<TangentPreintegration>.
+-    // So, ImuFactorT<MethodPIMArg> is effectively ImuFactorT<PIM>, which is `This`.
+-    // The signature effectively becomes:
+-    // static typename This::shared_ptr Merge(const typename This::shared_ptr&, const typename This::shared_ptr&)
+-
+-  // IMU bias keys must be the same.
+-  if (f01->template key<5>() != f12->template key<5>())
+-    throw std::domain_error("ImuFactor::Merge: IMU bias keys must be the same");
+-
+-  // expect intermediate pose, velocity keys to matchup.
+-  if (f01->template key<3>() != f12->template key<1>() || f01->template key<4>() != f12->template key<2>())
+-    throw std::domain_error(
+-        "ImuFactor::Merge: intermediate pose, velocity keys need to match up");
+-
+-  // return new factor
+-  auto pim02 = This::Merge(f01->preintegratedMeasurements(), f12->preintegratedMeasurements());
+-
+-  return std::make_shared<This>( // `This` is ImuFactorT<MethodPIMArg> (i.e. ImuFactorT<PIM>)
+-      f01->template key<1>(),  // P0
+-      f01->template key<2>(),  // V0
+-      f12->template key<3>(),  // P2
+-      f12->template key<4>(),  // V2
+-      f01->template key<5>(),  // B
+-      pim02);
++      const typename ImuFactorT<MethodPIMArg>::shared_ptr& f01,
++      const typename ImuFactorT<MethodPIMArg>::shared_ptr& f12) {
++    if (!f01 || !f12) {
++      throw std::invalid_argument(
++          "ImuFactor::Merge: both factors must be non-null");
++    }
++    if (f01->template key<5>() != f12->template key<5>())
++      throw std::domain_error("ImuFactor::Merge: IMU bias keys must be the same");
++    if (f01->template key<3>() != f12->template key<1>() ||
++        f01->template key<4>() != f12->template key<2>())
++      throw std::domain_error(
++          "ImuFactor::Merge: intermediate pose, velocity keys need to match up");
++
++    auto merged = MethodPIMArg::Merge(f01->preintegratedMeasurements(),
++                                      f12->preintegratedMeasurements());
++    return std::make_shared<ImuFactorT<MethodPIMArg>>(
++        f01->template key<1>(), f01->template key<2>(), f12->template key<3>(),
++        f12->template key<4>(), f01->template key<5>(), merged);
+   }
+ 
+  private:
+--- gtsam-4.3.0.orig/gtsam/navigation/ImuFactorWithGravity.h
++++ gtsam-4.3.0/gtsam/navigation/ImuFactorWithGravity.h
+@@ -18,6 +18,8 @@
+ 
+ #include <gtsam/navigation/ImuFactor.h>
+ 
++#include <stdexcept>
++
+ namespace gtsam {
+ 
+ /**
+@@ -125,16 +127,22 @@ public:
+                        OptionalMatrixType H4, OptionalMatrixType H5,
+                        OptionalMatrixType H6) const override;
+ 
+-  /// Merge two factors sharing bias and gravity keys, with consecutive states
++  /**
++   * Merge two factors sharing bias and gravity keys, with consecutive states.
++   * Throws std::invalid_argument if either factor is null.
++   * With a nonzero omegaCoriolis, see ImuFactorT::Merge for the attitude used
++   * by the merged covariance.
++   */
+   template <typename MethodPIMArg = PIM,
+-    typename = typename std::enable_if<
+-        std::is_same<MethodPIMArg, PreintegratedImuMeasurementsT<TangentPreintegration>>::value
+-    >::type
+-  >
++            typename = std::enable_if_t<internal::supportsImuMerge<MethodPIMArg>>>
+   static typename ImuFactorWithGravityT<MethodPIMArg, GRAVITY>::shared_ptr Merge(
+     const typename ImuFactorWithGravityT<MethodPIMArg, GRAVITY>::shared_ptr& f01,
+     const typename ImuFactorWithGravityT<MethodPIMArg, GRAVITY>::shared_ptr& f12
+   ) {
++    if (!f01 || !f12) {
++      throw std::invalid_argument(
++          "ImuFactorWithGravityT::Merge: both factors must be non-null");
++    }
+     if (f01->template key<5>() != f12->template key<5>())
+       throw std::domain_error("ImuFactorWithGravityT::Merge: IMU bias keys must be the same");
+ 
+@@ -150,8 +158,8 @@ public:
+       throw std::domain_error(
+           "ImuFactorWithGravityT::Merge: intermediate pose, velocity keys need to match up");
+ 
+-    auto pim02 = ImuFactorT<MethodPIMArg>::Merge(f01->preintegratedMeasurements(),
+-                                                 f12->preintegratedMeasurements());
++    auto pim02 = MethodPIMArg::Merge(f01->preintegratedMeasurements(),
++                                     f12->preintegratedMeasurements());
+ 
+     return std::make_shared<This>(
+         f01->template key<1>(),  // P0
 --- gtsam-4.3.0.orig/gtsam/navigation/LeggedEstimator.cpp
 +++ gtsam-4.3.0/gtsam/navigation/LeggedEstimator.cpp
 @@ -767,9 +767,10 @@ ExtendedPose3d LeggedFixedLagSmoother::e
@@ -86447,7 +86802,16 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
 --- gtsam-4.3.0.orig/gtsam/navigation/ManifoldPreintegration.cpp
 +++ gtsam-4.3.0/gtsam/navigation/ManifoldPreintegration.cpp
-@@ -75,8 +75,6 @@ void ManifoldPreintegration::update(cons
+@@ -23,6 +23,8 @@
+ 
+ #include <gtsam/base/MatrixConstants.h>
+ 
++#include <stdexcept>
++
+ using namespace std;
+ 
+ namespace gtsam {
+@@ -75,8 +77,6 @@ void ManifoldPreintegration::update(cons
          D_correctedOmega_omega);
    }
  
@@ -86456,7 +86820,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    // Do update. The transition and measurement Jacobians are also needed to
    // propagate the accumulated bias Jacobians, even if the caller omits them.
    Matrix9 stateTransition;
-@@ -96,8 +94,8 @@ void ManifoldPreintegration::update(cons
+@@ -96,8 +96,8 @@ void ManifoldPreintegration::update(cons
      *accelerationOutput *= D_correctedAcc_acc;  // Must be last.
    }
  
@@ -86467,7 +86831,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  }
  
  //------------------------------------------------------------------------------
-@@ -111,29 +109,29 @@ void ManifoldPreintegration::updateFacto
+@@ -111,29 +111,68 @@ void ManifoldPreintegration::updateFacto
  
  //------------------------------------------------------------------------------
  void ManifoldPreintegration::updateBiasJacobians(
@@ -86506,22 +86870,77 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +  // velocity increment to position. Use the previous velocity derivatives.
 +  delPdelBiasAcc_ +=
 +      dt * delVdelBiasAcc_ + 0.5 * dt * velocityIncrement_H_biasAcc;
-   delPdelBiasOmega_ +=
--      dt * delVdelBiasOmega_ + halfDtSquared * acceleration_H_biasOmega;
--  delVdelBiasAcc_ -= oldR * dt;
--  delVdelBiasOmega_ += acceleration_H_biasOmega * dt;
++  delPdelBiasOmega_ +=
 +      dt * delVdelBiasOmega_ + 0.5 * dt * velocityIncrement_H_biasOmega;
 +  delVdelBiasAcc_ += velocityIncrement_H_biasAcc;
 +  delVdelBiasOmega_ += velocityIncrement_H_biasOmega;
 +  delRdelBiasOmega_ =
 +      stateTransition.topLeftCorner<3, 3>() * delRdelBiasOmega_ -
 +      omegaJacobian.topRows<3>();
++}
++
++//------------------------------------------------------------------------------
++void ManifoldPreintegration::mergeWith(const ManifoldPreintegration& pim12,
++                                       Matrix9* H1, Matrix9* H2) {
++  if (!matchesParamsWith(pim12)) {
++    throw std::domain_error(
++        "Cannot merge pre-integrated measurements with different params");
++  }
++  if (biasHat_.vector() != pim12.biasHat_.vector()) {
++    throw std::domain_error("IMU intervals must share a bias linearization");
++  }
++
++  const Gal3 first(deltaRij(), deltaPij(), deltaVij(), deltaTij());
++  const Gal3 second(pim12.deltaRij(), pim12.deltaPij(), pim12.deltaVij(),
++                    pim12.deltaTij());
++  const Gal3 merged = internal::composeIntervals(first, second, H1, H2);
++
++  // The translational derivatives are stored in frame i. Differentiate
++  // p02 = p01 + v01 dt12 + R01 p12, v02 = v01 + R01 v12 and R02 = R01 R12,
++  // where R01 is perturbed on the right by the gyroscope bias. Update
++  // position before velocity, since it uses the first interval's velocity.
++  const Matrix3 R01 = first.rotation().matrix();
++  const Matrix3 R01_H_biasOmega = delRdelBiasOmega_;
++  const double dt12 = pim12.deltaTij();
++  delPdelBiasAcc_ += dt12 * delVdelBiasAcc_ + R01 * pim12.delPdelBiasAcc_;
+   delPdelBiasOmega_ +=
+-      dt * delVdelBiasOmega_ + halfDtSquared * acceleration_H_biasOmega;
+-  delVdelBiasAcc_ -= oldR * dt;
+-  delVdelBiasOmega_ += acceleration_H_biasOmega * dt;
++      dt12 * delVdelBiasOmega_ +
++      R01 * (pim12.delPdelBiasOmega_ -
++             skewSymmetric(second.position()) * R01_H_biasOmega);
++  delVdelBiasAcc_ += R01 * pim12.delVdelBiasAcc_;
++  delVdelBiasOmega_ +=
++      R01 * (pim12.delVdelBiasOmega_ -
++             skewSymmetric(second.velocity()) * R01_H_biasOmega);
++  delRdelBiasOmega_ =
++      second.rotation().transpose() * R01_H_biasOmega + pim12.delRdelBiasOmega_;
++
++  deltaXij_ = NavState(merged.rotation(), merged.position(), merged.velocity());
++  deltaTij_ += dt12;
  }
  
  //------------------------------------------------------------------------------
 --- gtsam-4.3.0.orig/gtsam/navigation/ManifoldPreintegration.h
 +++ gtsam-4.3.0/gtsam/navigation/ManifoldPreintegration.h
-@@ -125,13 +125,10 @@ public:
+@@ -110,6 +110,15 @@ public:
+   Vector9 biasCorrectedDelta(const imuBias::ConstantBias& bias_i,
+       OptionalJacobian<9, 6> H = {}) const override;
+ 
++  /**
++   * Append the consecutive, independent interval `pim12` to this one.
++   * Both must share parameters and bias linearization point. H1 and H2 are
++   * the Jacobians of the merged increment with respect to the two intervals,
++   * in the NavState chart of the stored covariance; H2 is the identity.
++   * LieGroupPreintegration shares this storage and inherits the merge.
++   */
++  void mergeWith(const ManifoldPreintegration& pim12, Matrix9* H1, Matrix9* H2);
++
+   /** Dummy clone for MATLAB */
+   virtual std::shared_ptr<ManifoldPreintegration> clone() const {
+     return std::shared_ptr<ManifoldPreintegration>();
+@@ -125,13 +134,10 @@ public:
                              OptionalJacobian<9, 3> G1 = {},
                              OptionalJacobian<9, 3> G2 = {});
  
@@ -87096,7 +87515,15 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
 --- gtsam-4.3.0.orig/gtsam/navigation/PreintegrationBase.h
 +++ gtsam-4.3.0/gtsam/navigation/PreintegrationBase.h
-@@ -169,9 +169,19 @@ class GTSAM_EXPORT PreintegrationBase {
+@@ -22,6 +22,7 @@
+ #pragma once
+ 
+ #include <gtsam/base/Matrix.h>
++#include <gtsam/geometry/Gal3.h>
+ #include <gtsam/navigation/PreintegrationParams.h>
+ #include <gtsam/navigation/NavState.h>
+ #include <gtsam/navigation/ImuBias.h>
+@@ -169,9 +170,19 @@ class GTSAM_EXPORT PreintegrationBase {
    virtual void integrateMeasurement(const Vector3& measuredAcc,
        const Vector3& measuredOmega, const double dt);
  
@@ -87119,6 +87546,49 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  
    /// Given the estimate of the bias, return a NavState tangent vector
    /// summarizing the preintegrated IMU measurements so far
+@@ -210,6 +221,42 @@ class GTSAM_EXPORT PreintegrationBase {
+ 
+ namespace internal {
+ 
++/// Gal(3) tangent blocks holding NavState's (rotation, position, velocity).
++inline constexpr int kGal3BlockForNavState[3] = {0, 6, 3};
++
++/// Restrict a Gal(3) tangent map to NavState blocks, dropping time.
++inline Matrix9 navStateBlocks(const Eigen::Matrix<double, 10, 10>& gal3) {
++  Matrix9 result;
++  for (Eigen::Index row = 0; row < 3; ++row) {
++    for (Eigen::Index column = 0; column < 3; ++column) {
++      result.block<3, 3>(3 * row, 3 * column) = gal3.block<3, 3>(
++          kGal3BlockForNavState[row], kGal3BlockForNavState[column]);
++    }
++  }
++  return result;
++}
++
++/**
++ * Compose consecutive increments, T02 = T01 * T12, for interval merging.
++ *
++ * Increments are perturbed on the right, T exp(xi). To first order
++ * T01 exp(xi01) T12 exp(xi12) = T02 exp(Ad(T12^-1) xi01 + xi12), so the
++ * Gal(3) transition is Ad(T12^-1) and the second interval enters with
++ * identity. The Galilean transport term v01 * dt12 is part of p02, and time
++ * is deterministic. H1 and H2 are the NavState-chart restrictions used by the
++ * stored covariance; `transition` optionally returns the full 10D map.
++ */
++inline Gal3 composeIntervals(
++    const Gal3& T01, const Gal3& T12, Matrix9* H1, Matrix9* H2,
++    Eigen::Matrix<double, 10, 10>* transition = nullptr) {
++  Eigen::Matrix<double, 10, 10> T02_H_T01;
++  const Gal3 T02 = T01.compose(T12, T02_H_T01);
++  if (H1) *H1 = navStateBlocks(T02_H_T01);
++  if (H2) H2->setIdentity();
++  if (transition) *transition = T02_H_T01;
++  return T02;
++}
++
+ /** Calculate the 9-dof preintegration error for an explicit gravity vector. */
+ template <class PIM>
+ Vector9 preintegrationError(
 --- gtsam-4.3.0.orig/gtsam/navigation/PseudorangeFactor.cpp
 +++ gtsam-4.3.0/gtsam/navigation/PseudorangeFactor.cpp
 @@ -19,65 +19,183 @@
@@ -88842,6 +89312,19 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
          "ekf.predict(omega_b, f_b, dt)\n",
          "print(\"After predict, state:\", ekf.state())\n",
          "print(\"Covariance diag:\", np.sqrt(np.diag(ekf.covariance())))\n",
+--- gtsam-4.3.0.orig/gtsam/navigation/doc/GalileanImuFactor.ipynb
++++ gtsam-4.3.0/gtsam/navigation/doc/GalileanImuFactor.ipynb
+@@ -653,7 +653,9 @@
+     "    X(i), V(i), X(j), V(j), B(i), B(j), combinedPim);\n",
+     "```\n",
+     "\n",
+-    "The API is deliberately familiar; the essential differences are internal geometric choices. The executable Python example below follows the same sequence. It predicts a consistent endpoint only to demonstrate factor construction; in a real graph, $X_j$ is an optimizer variable rather than the prediction itself."
++    "The API is deliberately familiar; the essential differences are internal geometric choices. The executable Python example below follows the same sequence. It predicts a consistent endpoint only to demonstrate factor construction; in a real graph, $X_j$ is an optimizer variable rather than the prediction itself.\n",
++    "\n",
++    "Use `PreintegratedImuMeasurementsG.Merge(pim01, pim12)` to compose consecutive intervals with the same parameters object and bias linearization point and independent measurement noise. Use `GalileanImuFactor.Merge(f01, f12)` when the factors also share their intermediate pose and velocity keys and their bias key. See [merging consecutive IMU intervals](ImuFactor.ipynb#merging-consecutive-imu-intervals) for the Python example and the covariance behavior in a rotating frame."
+    ]
+   },
+   {
 --- /dev/null
 +++ gtsam-4.3.0/gtsam/navigation/doc/HeadingFactor.ipynb
 @@ -0,0 +1,398 @@
@@ -89243,6 +89726,96 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 + "nbformat": 4,
 + "nbformat_minor": 5
 +}
+--- gtsam-4.3.0.orig/gtsam/navigation/doc/ImuFactor.ipynb
++++ gtsam-4.3.0/gtsam/navigation/doc/ImuFactor.ipynb
+@@ -299,6 +299,54 @@
+       "cell_type": "markdown",
+       "metadata": {},
+       "source": [
++        "## Merging consecutive IMU intervals\n",
++        "\n",
++        "Use `PreintegratedImuMeasurements.Merge(pim01, pim12)` to compose two consecutive intervals and propagate their covariance without replaying raw samples. Pass the intervals in chronological order. They must share the same parameters object, and their measurement noise must be independent. Use the same bias linearization point for both intervals. The tangent backend also permits a first-order bias adjustment and requires the sensor pose to be unset.\n",
++        "\n",
++        "If you already have two factors, `ImuFactor.Merge(f01, f12)` returns a factor spanning the outer endpoints. The intermediate pose and velocity keys and the bias key must match."
++      ]
++    },
++    {
++      "cell_type": "code",
++      "execution_count": 4,
++      "metadata": {},
++      "outputs": [
++        {
++          "name": "stdout",
++          "output_type": "stream",
++          "text": [
++            "Merged measurements: 0.030 s\n",
++            "Merged factor: 0.030 s\n"
++          ]
++        }
++      ],
++      "source": [
++        "pim01 = PreintegratedImuMeasurements(params, bias_hat)\n",
++        "pim12 = PreintegratedImuMeasurements(params, bias_hat)\n",
++        "pim01.integrateMeasurement(acc_meas, gyro_meas, 0.01)\n",
++        "pim12.integrateMeasurement(acc_meas, gyro_meas, 0.02)\n",
++        "pim02 = PreintegratedImuMeasurements.Merge(pim01, pim12)\n",
++        "\n",
++        "f01 = ImuFactor(X(0), V(0), X(1), V(1), B(0), pim01)\n",
++        "f12 = ImuFactor(X(1), V(1), X(2), V(2), B(0), pim12)\n",
++        "f02 = ImuFactor.Merge(f01, f12)\n",
++        "print(f\"Merged measurements: {pim02.deltaTij():.3f} s\")\n",
++        "print(f\"Merged factor: {f02.preintegratedMeasurements().deltaTij():.3f} s\")"
++      ]
++    },
++    {
++      "cell_type": "markdown",
++      "metadata": {},
++      "source": [
++        "When `omegaCoriolis` is nonzero, `ImuFactor.Merge` uses the endpoint attitude predicted from the identity state at the stored bias to compute the factor covariance. If you have a nominal initial `NavState`, merge the measurements, call `pim02.predict(initial_state, bias_hat).attitude()`, and pass that attitude as the final argument to the `ImuFactor` constructor.\n",
++        "\n",
++        "The same measurement API is available on `PreintegratedImuMeasurementsTangent`, `PreintegratedImuMeasurementsManifold`, `PreintegratedImuMeasurementsLieGroup`, and `PreintegratedImuMeasurementsG`. See also [Galilean IMU preintegration](GalileanImuFactor.ipynb) and [IMU factors with estimated gravity](ImuFactorWithGravity.ipynb). `ImuFactor2` and the Combined IMU variants do not provide `Merge`."
++      ]
++    },
++    {
++      "cell_type": "markdown",
++      "metadata": {},
++      "source": [
+         "## Custom Preintegration Type\n",
+         "\n",
+         "- Which implementation is used for the `DefaultPreintegrationType` used by `ImuFactor`s and `Preintegrated*Measurements` depends on the compile flag `GTSAM_TANGENT_PREINTEGRATION`, which is true by default.\n",
+--- gtsam-4.3.0.orig/gtsam/navigation/doc/ImuFactorWithGravity.ipynb
++++ gtsam-4.3.0/gtsam/navigation/doc/ImuFactorWithGravity.ipynb
+@@ -61,12 +61,9 @@
+       "execution_count": 1,
+       "id": "b9b26d2f",
+       "metadata": {
+-        "execution": {
+-          "iopub.execute_input": "2026-08-29T11:53:48.341199Z",
+-          "iopub.status.busy": "2026-08-29T11:53:48.341099Z",
+-          "iopub.status.idle": "2026-08-29T11:53:48.436635Z",
+-          "shell.execute_reply": "2026-08-29T11:53:48.433250Z"
+-        }
++        "tags": [
++          "remove-cell"
++        ]
+       },
+       "outputs": [],
+       "source": [
+@@ -340,8 +337,12 @@
+         "- **`evaluateError(pose_i, vel_i, pose_j, vel_j, bias, gravity)`** with `gravity` a\n",
+         "  `Unit3` (Direction) or `Point3` (Vector); optional Jacobians follow the usual\n",
+         "  convention (9&times;2 or 9&times;3 for the gravity argument).\n",
+-        "- **`Merge`** (tangent preintegration only) merges consecutive factors sharing bias and\n",
+-        "  gravity keys, and rejects mismatched gravity keys or magnitudes.\n",
++        "- **`ImuFactorWithGravityDirection.Merge(f01, f12)`** and\n",
++        "  **`ImuFactorWithGravityVector.Merge(f01, f12)`** merge consecutive factors. The\n",
++        "  intermediate pose and velocity keys, bias key, and gravity key must match. The\n",
++        "  Direction variant also requires matching gravity magnitudes. See [merging\n",
++        "  consecutive IMU intervals](ImuFactor.ipynb#merging-consecutive-imu-intervals) for\n",
++        "  the measurement requirements and covariance behavior.\n",
+         "- The Combined variants add the second bias key: `CombinedImuFactorWithGravity*` with\n",
+         "  keys `(pose_i, vel_i, pose_j, vel_j, bias_i, bias_j, gravity)` and a 15-dimensional\n",
+         "  error whose bias rows have a zero gravity Jacobian.\n",
 --- gtsam-4.3.0.orig/gtsam/navigation/doc/LeggedEstimator.ipynb
 +++ gtsam-4.3.0/gtsam/navigation/doc/LeggedEstimator.ipynb
 @@ -72,7 +72,7 @@
@@ -89767,7 +90340,17 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    void resetIntegration();
    void resetIntegrationAndSetBias(const gtsam::imuBias::ConstantBias& biasHat);
  
-@@ -291,6 +294,9 @@ class PreintegratedImuMeasurementsT {
+@@ -268,6 +271,9 @@ class PreintegratedImuMeasurements {
+       const gtsam::imuBias::ConstantBias& bias,
+       gtsam::OptionalJacobian<9, 9> H1 = nullptr,
+       gtsam::OptionalJacobian<9, 6> H2 = nullptr) const;
++  static gtsam::PreintegratedImuMeasurements Merge(
++      const gtsam::PreintegratedImuMeasurements& pim01,
++      const gtsam::PreintegratedImuMeasurements& pim12);
+ 
+   // enabling serialization functionality
+   void serialize() const;
+@@ -291,6 +297,9 @@ class PreintegratedImuMeasurementsT {
    void integrateMeasurement(
        const gtsam::Vector3& measuredAcc,
        const gtsam::Vector3& measuredOmega, double dt);
@@ -89777,7 +90360,44 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    void resetIntegration();
    void resetIntegrationAndSetBias(const gtsam::imuBias::ConstantBias& biasHat);
  
-@@ -521,6 +527,9 @@ class PreintegratedCombinedMeasurements
+@@ -316,6 +325,7 @@ class PreintegratedImuMeasurementsT {
+       const gtsam::imuBias::ConstantBias& bias_i,
+       gtsam::OptionalJacobian<9, 9> H1 = nullptr,
+       gtsam::OptionalJacobian<9, 6> H2 = nullptr) const;
++  static This Merge(const This& pim01, const This& pim12);
+ };
+ 
+ typedef gtsam::PreintegratedImuMeasurementsT<
+@@ -339,6 +349,9 @@ virtual class ImuFactor: gtsam::NoiseMod
+ 
+   // Standard Interface
+   const gtsam::PreintegratedImuMeasurements& preintegratedMeasurements() const;
++  @pybind_lambda
++  static gtsam::ImuFactor* Merge(
++      const gtsam::ImuFactor* f01, const gtsam::ImuFactor* f12);
+   gtsam::Vector9 evaluateError(const gtsam::Pose3& pose_i,
+       const gtsam::Vector3& vel_i,
+       const gtsam::Pose3& pose_j, const gtsam::Vector3& vel_j,
+@@ -390,6 +403,9 @@ virtual class GalileanImuFactor: gtsam::
+   // Standard Interface
+   const gtsam::PreintegratedImuMeasurementsG&
+   preintegratedMeasurements() const;
++  @pybind_lambda
++  static gtsam::GalileanImuFactor* Merge(
++      const gtsam::GalileanImuFactor* f01, const gtsam::GalileanImuFactor* f12);
+   gtsam::Vector evaluateError(
+       const gtsam::Pose3& pose_i, const gtsam::Vector3& vel_i,
+       const gtsam::Pose3& pose_j, const gtsam::Vector3& vel_j,
+@@ -435,6 +451,8 @@ virtual class ImuFactorWithGravityT : gt
+ 
+   // Standard Interface
+   const PIM& preintegratedMeasurements() const;
++  @pybind_lambda
++  static This* Merge(const This* f01, const This* f12);
+   double gravityMagnitude() const;
+   gtsam::Vector evaluateError(const gtsam::Pose3& pose_i,
+       const gtsam::Vector3& vel_i, const gtsam::Pose3& pose_j,
+@@ -521,6 +539,9 @@ class PreintegratedCombinedMeasurements
    void integrateMeasurement(
        const gtsam::Vector3& measuredAcc,
        const gtsam::Vector3& measuredOmega, double deltaT);
@@ -89787,7 +90407,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    void resetIntegration();
    void resetIntegrationAndSetBias(const gtsam::imuBias::ConstantBias& biasHat);
  
-@@ -565,6 +574,9 @@ class PreintegratedCombinedMeasurementsT
+@@ -565,6 +586,9 @@ class PreintegratedCombinedMeasurementsT
    void integrateMeasurement(
        const gtsam::Vector3& measuredAcc,
        const gtsam::Vector3& measuredOmega, double dt);
@@ -89797,7 +90417,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    void resetIntegration();
    void resetIntegrationAndSetBias(
        const gtsam::imuBias::ConstantBias& biasHat);
-@@ -758,479 +770,57 @@ virtual class AttitudeFactor : gtsam::No
+@@ -758,479 +782,57 @@ virtual class AttitudeFactor : gtsam::No
    void serialize() const;
  };
  
@@ -89961,7 +90581,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -  const gtsam::Point3& leverArm() const;
 -  double tropoMapping() const;
 -  double ionoCoefficient() const;
--
+ 
 -  void serialize() const;
 -};
 -
@@ -90037,7 +90657,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 -
 -  void serialize() const;
 -};
- 
+-
 -virtual class DoubleDifferencePseudorangeFactor : gtsam::NoiseModelFactor {
 -  DoubleDifferencePseudorangeFactor(gtsam::Key positionKey,
 -                      double prRovRef, double prBaseRef,
@@ -90317,7 +90937,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  #include <gtsam/navigation/BarometricFactor.h>
  virtual class BarometricFactor : gtsam::NoiseModelFactor {
    BarometricFactor();
-@@ -1354,226 +944,57 @@ class ScenarioRunner {
+@@ -1354,226 +956,57 @@ class ScenarioRunner {
    gtsam::Matrix6 estimateNoiseCovariance(size_t N = 1000) const;
  };
  
@@ -93920,7 +94540,15 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +/* ************************************************************************* */
 --- gtsam-4.3.0.orig/gtsam/navigation/tests/testImuFactor.cpp
 +++ gtsam-4.3.0/gtsam/navigation/tests/testImuFactor.cpp
-@@ -35,6 +35,8 @@
+@@ -28,6 +28,7 @@
+ #include <gtsam/geometry/Pose3.h>
+ #include <gtsam/linear/FixedJacobianFactor.h>
+ #include <gtsam/linear/Sampler.h>
++#include <gtsam/navigation/CombinedImuFactor.h>
+ #include <gtsam/navigation/ImuFactor.h>
+ #include <gtsam/navigation/ScenarioRunner.h>
+ #include <gtsam/nonlinear/LevenbergMarquardtOptimizer.h>
+@@ -35,6 +36,8 @@
  #include <gtsam/nonlinear/Values.h>
  #include <gtsam/nonlinear/factorTesting.h>
  
@@ -93929,7 +94557,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  #include <list>
  
  #include "imuFactorTesting.h"
-@@ -480,6 +482,96 @@ TEST_PIM(ImuFactor, MultipleMeasurements
+@@ -480,6 +483,96 @@ TEST_PIM(ImuFactor, MultipleMeasurements
  }
  
  /* ************************************************************************* */
@@ -94026,6 +94654,209 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  // Checks the factor residual and Jacobians at predicted and perturbed states.
  TEST_PIM(ImuFactor, ErrorAndJacobians) {
    using namespace common;
+@@ -1068,6 +1161,189 @@ TEST_PIM(ImuFactor, bodyPSensorWithBias)
+ }
+ 
+ /* ************************************************************************* */
++// Ordinary measurements can merge intervals. Combined measurements must not,
++// since the backend merge leaves their 15x15 covariance unchanged.
++template <class Backend>
++constexpr bool kOnlyOrdinaryPimsMerge =
++    internal::HasIntervalMerge<PreintegratedImuMeasurementsT<Backend>>::value &&
++    internal::supportsImuMerge<PreintegratedImuMeasurementsT<Backend>> &&
++    !internal::HasIntervalMerge<
++        PreintegratedCombinedMeasurementsT<Backend>>::value &&
++    !internal::supportsImuMerge<PreintegratedCombinedMeasurementsT<Backend>>;
++static_assert(kOnlyOrdinaryPimsMerge<TangentPreintegration>);
++static_assert(kOnlyOrdinaryPimsMerge<ManifoldPreintegration>);
++static_assert(kOnlyOrdinaryPimsMerge<LieGroupPreintegration>);
++static_assert(kOnlyOrdinaryPimsMerge<GalileanPreintegration>);
++
++/* ************************************************************************* */
++// A sensor yawed by 90 degrees measures along body y with its x axis. Compare
++// with reintegration, since serial and merged Jacobians can share an error.
++TEST_PIM(ImuFactor, MergeRotatedSensorBiasJacobian) {
++  auto params = testing::Params();
++  params->body_P_sensor = Pose3(Rot3::Rz(M_PI_2), Point3(0, 0, 0));
++  const double dt = 0.1;
++  const Bias biasHat;
++  PIM first(params, biasHat), second(params, biasHat), serial(params, biasHat);
++  first.integrateMeasurement(kZero, kZero, dt);
++  second.integrateMeasurement(kZero, kZero, dt);
++  serial.integrateMeasurement(kZero, kZero, dt);
++  serial.integrateMeasurement(kZero, kZero, dt);
++
++  auto reintegrate = [&](const Bias& bias) {
++    PIM pim(params, bias);
++    pim.integrateMeasurement(kZero, kZero, dt);
++    pim.integrateMeasurement(kZero, kZero, dt);
++    return pim.biasCorrectedDelta(bias);
++  };
++  const Matrix96 expected =
++      numericalDerivative11<Vector9, Bias>(reintegrate, biasHat);
++  const Vector3 expectedVelocity(0, -0.2, 0);
++  EXPECT(assert_equal(expectedVelocity,
++                      Vector3(expected.block<3, 1>(6, 0)), 1e-8));
++
++  Matrix96 actual;
++  serial.biasCorrectedDelta(biasHat, actual);
++  EXPECT(assert_equal(expected, actual, 1e-8));
++
++  using TangentPIM = PreintegratedImuMeasurementsT<TangentPreintegration>;
++  if constexpr (std::is_same_v<PIM, TangentPIM>) {
++    CHECK_EXCEPTION(PIM::Merge(first, second), std::domain_error);
++  } else {
++    PIM::Merge(first, second).biasCorrectedDelta(biasHat, actual);
++    EXPECT(assert_equal(expected, actual, 1e-8));
++  }
++}
++
++/* ************************************************************************* */
++// In a rotating frame the covariance depends on the endpoint attitude. Merging
++// measurements and supplying the predicted attitude matches a serial factor.
++TEST_PIM(ImuFactor, MergeInRotatingFrameAtPredictedAttitude) {
++  using TangentPIM = PreintegratedImuMeasurementsT<TangentPreintegration>;
++  if constexpr (!std::is_same_v<PIM, TangentPIM>) {
++    using Factor = ImuFactorT<PIM>;
++    auto params = testing::Params();
++    params->omegaCoriolis = Vector3(0, 0, 0.1);
++    const Vector3 acc(0.1, -0.2, 9.8), omega(0.2, -0.1, 0.3);
++    PIM first(params), second(params), serial(params);
++    for (int i = 0; i < 5; ++i) {
++      PIM& chunk = i < 2 ? first : second;
++      chunk.integrateMeasurement(acc, omega, 0.1);
++      serial.integrateMeasurement(acc, omega, 0.1);
++    }
++
++    const NavState initial(Rot3::Rx(M_PI_2), Point3(1, 2, 3),
++                           Vector3(0.5, -0.2, 0.1));
++    const PIM merged = PIM::Merge(first, second);
++    const Rot3 attitude = merged.predict(initial, Bias()).attitude();
++    EXPECT(assert_equal(attitude, serial.predict(initial, Bias()).attitude(),
++                        1e-10));
++    const Factor expected(X(0), V(0), X(1), V(1), B(0), serial, attitude);
++    const Factor actual(X(0), V(0), X(1), V(1), B(0), merged, attitude);
++    EXPECT(assert_equal(expected, actual, 1e-8));
++  }
++}
++
++/* ************************************************************************* */
++// Compare independent chunks with a single pass over the raw observations.
++TEST_PIM(ImuFactor, MergeMountedSensorIntervals) {
++  using Factor = ImuFactorT<PIM>;
++  auto params = testing::Params();
++  params->body_P_sensor =
++      Pose3(Rot3::RzRyRx(0.3, -0.2, 0.4), Vector3(0.25, -0.1, 0.15));
++  params->gyroscopeCovariance = Vector3(1e-4, 2e-4, 3e-4).asDiagonal();
++  const Bias bias(Vector3(0.02, -0.01, 0.03), Vector3(0.01, 0.02, -0.01));
++  PIM first(params, bias), second(params, bias), third(params, bias);
++  auto integrate = [](int begin, int end, PIM* pim) {
++    for (int i = begin; i < end; ++i) {
++      const Vector3 acc(0.1 * i, -0.4, 9.8);
++      const Vector3 omega(0.3, 0.02 * i, -0.7);
++      pim->integrateMeasurement(acc, omega, 0.01 + 0.001 * (i % 3));
++    }
++  };
++  integrate(0, 7, &first);
++  integrate(7, 23, &second);
++  integrate(23, 40, &third);
++  PIM full(params, bias);
++  integrate(0, 40, &full);
++
++  using TangentPIM = PreintegratedImuMeasurementsT<TangentPreintegration>;
++  if constexpr (std::is_same_v<PIM, TangentPIM>) {
++    CHECK_EXCEPTION(PIM::Merge(first, second), std::domain_error);
++    return;
++  }
++
++  const PIM prefix = PIM::Merge(first, second);
++  const PIM merged = PIM::Merge(prefix, third);
++  const PIM regrouped = PIM::Merge(first, PIM::Merge(second, third));
++  const PIM empty(params, bias);
++
++  // The factor overload only forwards to the measurement merge.
++  EXPECT(assert_equal(prefix, Factor::Merge(first, second), 1e-12));
++
++  // Serial and merged Jacobians can share an error, so perturb the bias and
++  // replay the raw observations as an independent reference.
++  auto reintegrate = [&](const Bias& perturbed) {
++    PIM pim(params, perturbed);
++    integrate(0, 40, &pim);
++    return pim.biasCorrectedDelta(perturbed);
++  };
++  const Matrix96 expectedJacobian =
++      numericalDerivative11<Vector9, Bias>(reintegrate, bias);
++
++  for (const auto& result : {merged, regrouped, PIM::Merge(empty, merged),
++                             PIM::Merge(merged, empty)}) {
++    EXPECT_DOUBLES_EQUAL(full.deltaTij(), result.deltaTij(), 1e-12);
++    EXPECT(assert_equal(full.deltaXij(), result.deltaXij(), 1e-10));
++    EXPECT(assert_equal(full.preintMeasCov(), result.preintMeasCov(), 1e-12));
++    Matrix96 expected, actual;
++    full.biasCorrectedDelta(bias, expected);
++    result.biasCorrectedDelta(bias, actual);
++    EXPECT(assert_equal(expected, actual, 1e-10));
++    EXPECT(assert_equal(expectedJacobian, actual, 1e-7));
++  }
++
++  const auto f01 =
++      std::make_shared<Factor>(X(0), V(0), X(1), V(1), B(0), prefix);
++  const auto f12 = std::make_shared<Factor>(X(1), V(1), X(2), V(2), B(0), third);
++  const Factor expected(X(0), V(0), X(2), V(2), B(0), full);
++  EXPECT(assert_equal(expected, *Factor::Merge(f01, f12), 1e-8));
++  CHECK_EXCEPTION(PIM::Merge(first, PIM(params, Bias())), std::domain_error);
++  CHECK_EXCEPTION(PIM::Merge(first, PIM(testing::Params(), bias)),
++                  std::domain_error);
++  CHECK_EXCEPTION(Factor::Merge(first, PIM(params, Bias())), std::domain_error);
++}
++
++/* ************************************************************************* */
++// The backend returns the Jacobians and the measurement class propagates the
++// covariance with them. The factor overload must give the same result.
++TEST_PIM(ImuFactor, MergeWithPropagatesCovariance) {
++  using Factor = ImuFactorT<PIM>;
++  auto params = testing::Params();
++  const Bias bias(Vector3(0.02, -0.01, 0.03), Vector3(0.01, 0.02, -0.01));
++  PIM first(params, bias), second(params, bias);
++  for (int i = 0; i < 12; ++i) {
++    PIM& chunk = i < 5 ? first : second;
++    chunk.integrateMeasurement(Vector3(0.2, -0.1 * i, 9.7),
++                               Vector3(0.1, -0.3, 0.05 * i), 0.02);
++  }
++
++  PIM merged = first;
++  Matrix9 H1, H2;
++  merged.mergeWith(second, &H1, &H2);
++  const Matrix9 expectedCovariance =
++      H1 * first.preintMeasCov() * H1.transpose() +
++      H2 * second.preintMeasCov() * H2.transpose();
++  EXPECT(assert_equal(expectedCovariance, merged.preintMeasCov(), 1e-14));
++  using TangentPIM = PreintegratedImuMeasurementsT<TangentPreintegration>;
++  if constexpr (!std::is_same_v<PIM, TangentPIM>) {
++    EXPECT(assert_equal(Matrix9(I_9x9), H2));
++  }
++
++  EXPECT(assert_equal(merged, PIM::Merge(first, second), 1e-12));
++  EXPECT(assert_equal(merged, Factor::Merge(first, second), 1e-12));
++}
++
++/* ************************************************************************* */
+ #if defined(GTSAM_TANGENT_PREINTEGRATION) && \
+     !defined(GTSAM_LIEGROUP_PREINTEGRATION)
+ static const double kVelocity = 2.0, kAngularVelocity = M_PI / 6;
+@@ -1110,10 +1386,11 @@ struct ImuFactorMergeTest {
+         pim12.integrateMeasurement(accel_meas, omega_meas, deltaT);
+       }
+     }
+-    auto actual_pim02 = ImuFactor::Merge(pim01, pim12);
++    auto actual_pim02 = PreintegratedImuMeasurements::Merge(pim01, pim12);
+     EXPECT(assert_equal(pim02_expected.preintegrated(),
+                         actual_pim02.preintegrated(), tol));
+     EXPECT(assert_equal(pim02_expected, actual_pim02, tol));
++    EXPECT(assert_equal(actual_pim02, ImuFactor::Merge(pim01, pim12), 1e-12));
+ 
+     auto factor01 =
+         std::make_shared<ImuFactor>(X(0), V(0), X(1), V(1), B(0), pim01);
 --- gtsam-4.3.0.orig/gtsam/navigation/tests/testImuFactorCovariance.cpp
 +++ gtsam-4.3.0/gtsam/navigation/tests/testImuFactorCovariance.cpp
 @@ -571,7 +571,7 @@ void expectRelativeCovarianceErrorBelow(
@@ -94037,6 +94868,78 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    const double error = relativeCovarianceError(actual, expected);
    if (error < tolerance) return;
  
+--- gtsam-4.3.0.orig/gtsam/navigation/tests/testImuFactorWithGravity.cpp
++++ gtsam-4.3.0/gtsam/navigation/tests/testImuFactorWithGravity.cpp
+@@ -224,50 +224,51 @@ TEST(ImuFactorWithGravity, RecoverGravit
+ }
+ 
+ /* ************************************************************************* */
+-#if defined(GTSAM_TANGENT_PREINTEGRATION) && \
+-    !defined(GTSAM_LIEGROUP_PREINTEGRATION)
+-TEST(ImuFactorWithGravity, Merge) {
++TEST_PIM(ImuFactorWithGravity, Merge) {
++  using DirectionFactor = ImuFactorWithGravityT<PIM, Unit3>;
++  using VectorFactor = ImuFactorWithGravityT<PIM, Point3>;
+   using symbol_shorthand::G;
+   auto p = testing::Params();
+-  PreintegratedImuMeasurements pim01(p), pim12(p);
++  PIM pim01(p), pim12(p);
+   const Vector3 acc(0.1, 0.2, -9.81), omega(0.1, 0.02, 0.03);
+   for (int i = 0; i < 10; ++i) {
+     pim01.integrateMeasurement(acc, omega, 0.1);
+     pim12.integrateMeasurement(acc, omega, 0.1);
+   }
+-  auto f01 = std::make_shared<ImuFactorWithGravityDirection>(
++  auto f01 = std::make_shared<DirectionFactor>(
+       X(1), V(1), X(2), V(2), B(1), G(0), pim01);
+-  auto f12 = std::make_shared<ImuFactorWithGravityDirection>(
++  auto f12 = std::make_shared<DirectionFactor>(
+       X(2), V(2), X(3), V(3), B(1), G(0), pim12);
+ 
+-  auto f02 = ImuFactorWithGravityDirection::Merge(f01, f12);
++  auto f02 = DirectionFactor::Merge(f01, f12);
+   DOUBLES_EQUAL(2.0, f02->preintegratedMeasurements().deltaTij(), 1e-9);
++  EXPECT(assert_equal(PIM::Merge(pim01, pim12),
++                      f02->preintegratedMeasurements(), 1e-12));
+   DOUBLES_EQUAL(f01->gravityMagnitude(), f02->gravityMagnitude(), 1e-9);
+-  EXPECT(f02->key<1>() == X(1));
+-  EXPECT(f02->key<3>() == X(3));
+-  EXPECT(f02->key<6>() == G(0));
++  EXPECT(f02->template key<1>() == X(1));
++  EXPECT(f02->template key<3>() == X(3));
++  EXPECT(f02->template key<6>() == G(0));
+ 
+   // Mismatched gravity magnitudes must be rejected:
+-  auto f12_moon = std::make_shared<ImuFactorWithGravityDirection>(
++  auto f12_moon = std::make_shared<DirectionFactor>(
+       X(2), V(2), X(3), V(3), B(1), G(0), pim12, 1.62);
+-  CHECK_EXCEPTION(ImuFactorWithGravityDirection::Merge(f01, f12_moon),
++  CHECK_EXCEPTION(DirectionFactor::Merge(f01, f12_moon),
+                   std::domain_error);
+ 
+   // Mismatched gravity keys must be rejected:
+-  auto f12_key = std::make_shared<ImuFactorWithGravityDirection>(
++  auto f12_key = std::make_shared<DirectionFactor>(
+       X(2), V(2), X(3), V(3), B(1), G(1), pim12);
+-  CHECK_EXCEPTION(ImuFactorWithGravityDirection::Merge(f01, f12_key),
++  CHECK_EXCEPTION(DirectionFactor::Merge(f01, f12_key),
+                   std::domain_error);
+ 
+   // The Point3 parametrization merges without a magnitude:
+-  auto v01 = std::make_shared<ImuFactorWithGravityVector>(
++  auto v01 = std::make_shared<VectorFactor>(
+       X(1), V(1), X(2), V(2), B(1), G(0), pim01);
+-  auto v12 = std::make_shared<ImuFactorWithGravityVector>(
++  auto v12 = std::make_shared<VectorFactor>(
+       X(2), V(2), X(3), V(3), B(1), G(0), pim12);
+-  auto v02 = ImuFactorWithGravityVector::Merge(v01, v12);
++  auto v02 = VectorFactor::Merge(v01, v12);
+   DOUBLES_EQUAL(2.0, v02->preintegratedMeasurements().deltaTij(), 1e-9);
+ }
+-#endif
+ 
+ /* ************************************************************************* */
+ // The NavState-based ImuFactor2WithGravity must agree with the
 --- gtsam-4.3.0.orig/gtsam/navigation/tests/testInvariantEKF.cpp
 +++ gtsam-4.3.0/gtsam/navigation/tests/testInvariantEKF.cpp
 @@ -32,6 +32,7 @@ Vector2 h_gps(const Pose2& X, OptionalJa
@@ -218778,6 +219681,136 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +
 +if __name__ == '__main__':
 +  unittest.main()
+--- /dev/null
++++ gtsam-4.3.0/python/gtsam/tests/test_ImuMerge.py
+@@ -0,0 +1,127 @@
++"""
++GTSAM Copyright 2010, Georgia Tech Research Corporation,
++Atlanta, Georgia 30332-0415
++All Rights Reserved
++
++See LICENSE for the license information
++
++Tests for merging consecutive IMU measurements and factors in Python.
++"""
++
++import unittest
++
++import numpy as np
++
++import gtsam
++from gtsam.symbol_shorthand import B, G, V, X
++
++
++class TestImuMerge(unittest.TestCase):
++    def setUp(self):
++        self.params = gtsam.PreintegrationParams.MakeSharedU()
++        self.params.setAccelerometerCovariance(np.diag([0.01, 0.02, 0.03]))
++        self.params.setGyroscopeCovariance(np.diag([0.001, 0.002, 0.003]))
++        self.params.setIntegrationCovariance(1e-5 * np.eye(3))
++        self.bias = gtsam.imuBias.ConstantBias(
++            np.array([0.01, -0.02, 0.03]), np.array([0.0, 0.0, 0.002]))
++
++    def integrate_intervals(self, pim_type):
++        first, second, serial = (
++            pim_type(self.params, self.bias) for _ in range(3))
++        first_samples = (([0.3, -0.1, 9.7], 0.2, 0.02),
++                         ([0.1, 0.3, 9.8], 0.4, 0.01))
++        second_samples = (([-0.2, 0.4, 9.9], -0.3, 0.04),
++                          ([0.5, -0.2, 9.6], 0.1, 0.03))
++        for pim, samples in ((first, first_samples), (second, second_samples)):
++            for acceleration, yaw_rate, duration in samples:
++                acceleration = np.array(acceleration)
++                angular_velocity = np.array([0.0, 0.0, yaw_rate])
++                pim.integrateMeasurement(acceleration, angular_velocity, duration)
++                serial.integrateMeasurement(acceleration, angular_velocity, duration)
++        return first, second, serial
++
++    def assert_matches_serial(self, merged, serial):
++        self.assertAlmostEqual(merged.deltaTij(), serial.deltaTij())
++        np.testing.assert_allclose(
++            merged.preintegrated(), serial.preintegrated(), atol=1e-12)
++        actual, expected = merged.preintMeasCov(), serial.preintMeasCov()
++        if isinstance(merged, gtsam.PreintegratedImuMeasurementsTangent):
++            # Tangent propagation linearizes each rotation step, so splitting
++            # the samples changes the covariance slightly for nonzero yaw.
++            relative_error = np.linalg.norm(actual - expected) / np.linalg.norm(expected)
++            self.assertLess(relative_error, 1e-5)
++        else:
++            np.testing.assert_allclose(actual, expected, atol=1e-12, rtol=1e-8)
++
++    def test_merge_measurements(self):
++        for pim_type in (
++            gtsam.PreintegratedImuMeasurements,
++            gtsam.PreintegratedImuMeasurementsTangent,
++            gtsam.PreintegratedImuMeasurementsManifold,
++            gtsam.PreintegratedImuMeasurementsLieGroup,
++            gtsam.PreintegratedImuMeasurementsG,
++        ):
++            with self.subTest(pim_type=pim_type.__name__):
++                first, second, serial = self.integrate_intervals(pim_type)
++                merged = pim_type.Merge(pim01=first, pim12=second)
++                self.assertIs(type(merged), pim_type)
++                self.assert_matches_serial(merged, serial)
++                self.assertAlmostEqual(first.deltaTij(), 0.03)
++                self.assertAlmostEqual(second.deltaTij(), 0.07)
++                other_params = gtsam.PreintegrationParams.MakeSharedU()
++                other = pim_type(other_params, self.bias)
++                with self.assertRaisesRegex(ValueError, "different params"):
++                    pim_type.Merge(first, other)
++
++    def test_merge_factors(self):
++        for factor_type, pim_type, gravity_args in (
++            (gtsam.ImuFactor, gtsam.PreintegratedImuMeasurements, ()),
++            (gtsam.GalileanImuFactor, gtsam.PreintegratedImuMeasurementsG, ()),
++            (gtsam.ImuFactorWithGravityDirection,
++             gtsam.PreintegratedImuMeasurements, (G(0),)),
++            (gtsam.ImuFactorWithGravityVector,
++             gtsam.PreintegratedImuMeasurements, (G(0),)),
++        ):
++            with self.subTest(factor_type=factor_type.__name__):
++                first, second, serial = self.integrate_intervals(pim_type)
++                start_keys, end_keys = (X(0), V(0)), (X(2), V(2))
++                middle_keys = (X(1), V(1))
++                shared_keys = (B(0), *gravity_args)
++                f01 = factor_type(*start_keys, *middle_keys, *shared_keys, first)
++                f12 = factor_type(*middle_keys, *end_keys, *shared_keys, second)
++                merged = factor_type.Merge(f01=f01, f12=f12)
++                self.assertIs(type(merged), factor_type)
++                self.assertEqual(merged.keys(), [*start_keys, *end_keys, *shared_keys])
++                self.assert_matches_serial(merged.preintegratedMeasurements(), serial)
++                measurements = pim_type.Merge(first, second)
++                expected = factor_type(*start_keys, *end_keys, *shared_keys, measurements)
++                self.assertTrue(merged.equals(expected, 1e-12))
++
++                with self.assertRaisesRegex(ValueError, "intermediate .* keys"):
++                    factor_type.Merge(f12, f01)
++                for factors in ((None, f12), (f01, None)):
++                    with self.assertRaisesRegex(
++                            ValueError, "both factors must be non-null"):
++                        factor_type.Merge(*factors)
++
++    def test_merge_rejects_inconsistent_gravity(self):
++        first, second, _ = self.integrate_intervals(
++            gtsam.PreintegratedImuMeasurements)
++        factor_type = gtsam.ImuFactorWithGravityDirection
++        f01 = factor_type(X(0), V(0), X(1), V(1), B(0), G(0), first, 1.62)
++        f12 = factor_type(X(1), V(1), X(2), V(2), B(0), G(0), second, 1.62)
++        merged = factor_type.Merge(f01, f12)
++        self.assertAlmostEqual(merged.gravityMagnitude(), 1.62)
++
++        for gravity_key, magnitude, message in (
++            (G(1), 1.62, "gravity keys"),
++            (G(0), 9.81, "gravity magnitudes"),
++        ):
++            incompatible = factor_type(
++                X(1), V(1), X(2), V(2), B(0), gravity_key, second, magnitude)
++            with self.assertRaisesRegex(ValueError, message):
++                factor_type.Merge(f01, incompatible)
++
++
++if __name__ == "__main__":
++    unittest.main()
 --- gtsam-4.3.0.orig/python/gtsam/tests/test_LandmarkLocalizationDataset.py
 +++ gtsam-4.3.0/python/gtsam/tests/test_LandmarkLocalizationDataset.py
 @@ -15,8 +15,12 @@ import unittest
