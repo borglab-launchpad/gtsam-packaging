@@ -1,10 +1,71 @@
-gtsam (4.3.0-0ubuntu14~135.gbp17b298) UNRELEASED; urgency=medium
+gtsam (4.3.0-0ubuntu14~136.gbpfe166c) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @fe166cbd9ed53d81933011d49aa6eb7c39e6c157 **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @17b29840a5aa1597eee215c6ac7fd2d1b44e9c11 **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Thu, 17 Dec 2026 02:11:46 +0000
+  [ Frank Dellaert ]
+  * Organize the GNSS guides by geometry, observation model and antenna state
+  * Share the range model and receiver Jacobians across the four PPP factors
+  * Document C++ and notebook copyright conventions and add missing GNSS notices
+  * Explain GNSS measurement equations, receiver frames and PPP composition in Doxygen
+  * Derive typed GNSS factor keys from the measurement model
+  * Compose the undifferenced GNSS model with code or carrier phase
+  * Compare all four PPP residuals at a common antenna position
+  * Use Base for the immediate parent of each PPP factor
+  * Add standalone code and phase models in the GNSS namespace
+  * Share typed measurement evaluation across standalone and PPP phase factors
+  * Assemble shared-key GNSS measurements into independent weighted rows
+  * Use the standalone batch model for point and pose pseudorange factors
+  * Verify standalone and PPP units and compare batch rows with typed scalar factors
+  * Inline satellite range evaluation and skip unused direction vectors
+  * Lead the GNSS guides with the factor architecture and a worked PPP example
+  * Share GNSS receiver geometry across differential code and double-difference phase
+  * Share joint whitening and receiver projection for double-difference code
+  * Derive GNSS batch keys from the receiver and clock model
+  * Use the shared GNSS batch for Doppler with and without clock keys
+  * Map all GNSS observation factors to receiver, clock and noise models
+  * Preserve original GNSS factor documentation and supplement with architectural notes
+  * Preserve fixed Jacobian widths and avoid repeated GNSS batch work
+  * Distinguish stored GNSS observations from prediction functions
+  * Add five differentiable GNSS predictions and standalone geometry tests
+  * Make GNSS geometry header-only and colocate the range primitives and constants
+  * Build the five GNSS prediction classes on a shared geodist primitive
+  * Expose geometricRange with optional direction and preserve the geodist signature
+  * Expose the known quantities first in the five GNSS prediction structs
+  * Keep geodist in GnssCommon and use geometricRange directly in Doppler
+  * Use Pseudorange and CarrierPhase for Table 1 GNSS measurements
+  * Predict Table 2 Doppler from receiver drift and difference the clocks once per batch
+  * Cache Table 3 differential code and phase predictions for double differences
+  * Name the joint code model DoubleDifference<Pseudorange> alongside phase
+  * Separate factor-owned GNSS measurements from residual models and remove BatchTraits
+  * Document GNSS models, observations, and factor composition
+  * Consolidate GNSS predictions into four primitive range models
+  * Compose GNSS predictions with model modifiers and pair them with observations
+  * Evaluate scalar GNSS factors with typed observations and receiver derivatives
+  * Prepare GNSS observation batches and reuse epoch clock derivatives
+  * Share reference differencing across code and carrier-phase factors
+  * Use cycle ambiguities for standalone carrier phase and preserve 4.3 interfaces
+  * Speed up GNSS residuals and assemble Gaussian Jacobians directly
+  * Support scalar GNSS values and fixed Jacobians in MATLAB
+  * Deprecate gnss::geodist in favor of geometricRange
+  * Retire legacy GNSS storage and share pseudorange observations
+  * Replace GNSS batch records with templated observations
+  * Rename the GNSS BetweenSatellites modifier to InterSat
+  * Flatten GNSS modifier and observation constructors across C++ and wrappers
+  * Use reference-first GNSS Doppler differences and reuse reference range rates
+  * Clarify GNSS observation inputs and shared-reference factor layouts in MyST
+  * Select GNSS lever arms at compile time across all three factor layouts
+  * Use a single LeverArm configuration across GNSS Arm factors and bindings
+  * Restore 4.3 GNSS phase archive loading and deprecated lever-arm helpers
+  * Clarify GNSS factor selection and LeverArm migration
+  * Store only active matrix views in QR conditionals
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Sat, 19 Dec 2026 04:47:56 +0000
 
 gtsam (4.3.0-0ubuntu14~134.gbp55fff6) resolute; urgency=medium
 
