@@ -1,10 +1,18 @@
-gtsam-no-tbb (4.3.0-0ubuntu16~168.gbpdc03ba) UNRELEASED; urgency=medium
+gtsam-no-tbb (4.3.0-0ubuntu16~169.gbp791890) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @791890a031a35c5811da121e434e7d34bb0ce51e **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @dc03ba5c0e72b4a8eb682be6a9e92b85ee69a54e **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Sun, 20 Dec 2026 03:15:20 +0000
+  [ inuex35 ]
+  * Download Python example data on demand instead of bundling in wheels
+  * Address review: use findExampleDataFile in test, CMake 3.16 compat, default bundle ON
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Sun, 20 Dec 2026 04:27:38 +0000
 
 gtsam-no-tbb (4.3.0-0ubuntu16~167.gbp3d10d7) resolute; urgency=medium
 

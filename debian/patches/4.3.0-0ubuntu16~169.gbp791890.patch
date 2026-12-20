@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Borglab Builder <borglab.launchpad@gmail.com>
-Date: Dec, 20 2026 03:13:05 +0000
+Date: Dec, 20 2026 04:27:40 +0000
 Subject: [PATCH] <short summary of the patch>
 
 TODO: Put a short summary on the line above and replace this paragraph
@@ -343,6 +343,14 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE} \
      -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
      -DGTSAM_BUILD_TESTS=OFF \
+@@ -102,6 +103,7 @@ cmake $PROJECT_DIR \
+     -DGTSAM_BUILD_PYTHON=ON \
+     -DGTSAM_UNSTABLE_BUILD_PYTHON=${GTSAM_BUILD_UNSTABLE:-ON} \
+     -DGTSAM_PYTHON_VERSION=$PYTHON_VERSION \
++    -DGTSAM_PYTHON_BUNDLE_DATA=OFF \
+     -DPYTHON_EXECUTABLE:FILEPATH=$(which $PYTHON) \
+     -DGTSAM_ALLOW_DEPRECATED_SINCE_V43=OFF \
+     -DCMAKE_INSTALL_PREFIX=$PROJECT_DIR/gtsam_install \
 --- gtsam-no-tbb-4.3.0.orig/.github/scripts/python_wheels/cleanup_gtsam_develop.sh
 +++ gtsam-no-tbb-4.3.0/.github/scripts/python_wheels/cleanup_gtsam_develop.sh
 @@ -134,7 +134,12 @@ class FormParser(HTMLParser):
@@ -524,14 +532,16 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
        -DGTSAM_BUILD_TESTS=${GTSAM_BUILD_TESTS:-OFF} \
 --- gtsam-no-tbb-4.3.0.orig/.github/workflows/build-cibw.yml
 +++ gtsam-no-tbb-4.3.0/.github/workflows/build-cibw.yml
-@@ -130,6 +130,7 @@ jobs:
+@@ -130,7 +130,9 @@ jobs:
        - name: Run CMake
          run: |
            cmake -B build -G Ninja -DGTSAM_BUILD_PYTHON=1 \
 +            -DGTSAM_BUILD_WITH_WERROR=ON \
              -DGTSAM_PYTHON_VERSION=${{ matrix.python_version }} \
++            -DGTSAM_PYTHON_BUNDLE_DATA=OFF \
              -DGTSAM_SLOW_BUT_CORRECT_BETWEENFACTOR=ON
  
+       # If on macOS, we previously installed boost using homebrew for the first build.
 --- gtsam-no-tbb-4.3.0.orig/.github/workflows/build-linux-arm64.yml
 +++ gtsam-no-tbb-4.3.0/.github/workflows/build-linux-arm64.yml
 @@ -27,6 +27,7 @@ jobs:
@@ -1177,14 +1187,16 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
                .filter(([, result]) => result !== "success");
 --- gtsam-no-tbb-4.3.0.orig/.github/workflows/prod-cibw.yml
 +++ gtsam-no-tbb-4.3.0/.github/workflows/prod-cibw.yml
-@@ -111,6 +111,7 @@ jobs:
+@@ -111,7 +111,9 @@ jobs:
        - name: Run CMake
          run: |
            cmake -B build -G Ninja -DGTSAM_BUILD_PYTHON=1 \
 +            -DGTSAM_BUILD_WITH_WERROR=ON \
              -DGTSAM_PYTHON_VERSION=${{ matrix.python_version }} \
++            -DGTSAM_PYTHON_BUNDLE_DATA=OFF \
              -DGTSAM_SLOW_BUT_CORRECT_BETWEENFACTOR=ON
  
+       # If on macOS, we previously installed boost using homebrew for the first build.
 --- gtsam-no-tbb-4.3.0.orig/.github/workflows/time-sfmbal-benchmark-runner.yml
 +++ gtsam-no-tbb-4.3.0/.github/workflows/time-sfmbal-benchmark-runner.yml
 @@ -82,6 +82,7 @@ jobs:
@@ -183232,7 +183244,18 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +test = { features = ["test"], no-default-feature = true }
 --- gtsam-no-tbb-4.3.0.orig/python/CMakeLists.txt
 +++ gtsam-no-tbb-4.3.0/python/CMakeLists.txt
-@@ -62,6 +62,7 @@ add_custom_target(gtsam_unstable_header
+@@ -10,10 +10,6 @@ file(READ "${PROJECT_SOURCE_DIR}/README.
+ configure_file(${PROJECT_PYTHON_SOURCE_DIR}/setup.py.in
+                ${GTSAM_PYTHON_BUILD_DIRECTORY}/setup.py)
+ 
+-# Supply MANIFEST.in for older versions of Python
+-file(COPY ${PROJECT_PYTHON_SOURCE_DIR}/MANIFEST.in
+-     DESTINATION ${GTSAM_PYTHON_BUILD_DIRECTORY})
+-
+ set(WRAP_BUILD_TYPE_POSTFIXES ${GTSAM_BUILD_TYPE_POSTFIXES})
+ 
+ include(PybindWrap)
+@@ -62,6 +58,7 @@ add_custom_target(gtsam_unstable_header
  
  # ignoring the non-concrete types (type aliases)
  set(ignore
@@ -183240,7 +183263,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      gtsam::Point2
      gtsam::Point3
      gtsam::ISAM2ThresholdMapValue
-@@ -115,16 +116,23 @@ set(interface_headers
+@@ -115,16 +112,23 @@ set(interface_headers
      ${PROJECT_SOURCE_DIR}/gtsam/linear/linear.i
      ${PROJECT_SOURCE_DIR}/gtsam/nonlinear/values.i
      ${PROJECT_SOURCE_DIR}/gtsam/nonlinear/nonlinear.i
@@ -183265,7 +183288,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  )
  
  if(GTSAM_USE_MOSEK)
-@@ -133,7 +141,6 @@ if(GTSAM_USE_MOSEK)
+@@ -133,7 +137,6 @@ if(GTSAM_USE_MOSEK)
      )
      # Use pybind11's native STL conversions instead of container proxy classes.
      list(APPEND ignore
@@ -183273,7 +183296,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
          "std::map<std::string, double>"
          "std::map<gtsam::Key, gtsam::DenseIndex>")
  endif()
-@@ -223,7 +230,7 @@ if(NOT GTSAM_ENABLE_CUDA)
+@@ -223,7 +226,7 @@ if(NOT GTSAM_ENABLE_CUDA)
          "${GTSAM_MODULE_PATH}/tests/test_CudaSparseLevenbergMarquardt.py")
  endif()
  
@@ -183282,7 +183305,7 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  file(GLOB GTSAM_PYTHON_TEST_FILES "${CMAKE_CURRENT_SOURCE_DIR}/gtsam/tests/*.py")
  if(NOT GTSAM_ENABLE_CUDA)
      list(FILTER GTSAM_PYTHON_TEST_FILES EXCLUDE REGEX
-@@ -233,10 +240,13 @@ foreach(test_file ${GTSAM_PYTHON_TEST_FI
+@@ -233,10 +236,13 @@ foreach(test_file ${GTSAM_PYTHON_TEST_FI
          get_filename_component(test_file_name ${test_file} NAME)
          configure_file(${test_file} "${GTSAM_MODULE_PATH}/tests/${test_file_name}" COPYONLY)
  endforeach()
@@ -183300,7 +183323,34 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
  endforeach()
  file(GLOB GTSAM_PYTHON_UTIL_FILES "${CMAKE_CURRENT_SOURCE_DIR}/gtsam/utils/*.py")
  foreach(util_file ${GTSAM_PYTHON_UTIL_FILES})
-@@ -417,6 +427,36 @@ add_custom_target(${GTSAM_PYTHON_INSTALL
+@@ -257,9 +263,23 @@ foreach(specialization_file ${GTSAM_PYTH
+                 "${GTSAM_MODULE_PATH}/specializations/${specialization_file_name}" COPYONLY)
+ endforeach()
+ 
+-# Common directory for data/datasets stored with the package.
+-# This will store the data in the Python site package directly.
+-file(COPY "${GTSAM_SOURCE_DIR}/examples/Data" DESTINATION "${GTSAM_MODULE_PATH}")
++option(GTSAM_PYTHON_BUNDLE_DATA
++       "Bundle examples/Data inside the Python package and wheel"
++       ON)
++if(GTSAM_PYTHON_BUNDLE_DATA)
++    file(WRITE ${GTSAM_PYTHON_BUILD_DIRECTORY}/MANIFEST.in "recursive-include gtsam/Data *\n")
++    file(COPY "${GTSAM_SOURCE_DIR}/examples/Data" DESTINATION "${GTSAM_MODULE_PATH}")
++else()
++    file(WRITE ${GTSAM_PYTHON_BUILD_DIRECTORY}/MANIFEST.in "include gtsam/data_manifest.json\n")
++    file(REMOVE_RECURSE "${GTSAM_MODULE_PATH}/Data")
++    execute_process(
++        COMMAND "${PYTHON_EXECUTABLE}" "${PROJECT_PYTHON_SOURCE_DIR}/generate_data_manifest.py"
++                "${GTSAM_SOURCE_DIR}/examples/Data" "${GTSAM_MODULE_PATH}/data_manifest.json" "${GTSAM_SOURCE_DIR}"
++        RESULT_VARIABLE _gtsam_data_manifest_result)
++    if(NOT _gtsam_data_manifest_result EQUAL 0)
++        message(FATAL_ERROR "Failed to generate GTSAM Python example data manifest")
++    endif()
++endif()
+ 
+ # Add gtsam as a dependency to the install target
+ set(GTSAM_PYTHON_DEPENDENCIES ${GTSAM_PYTHON_TARGET})
+@@ -417,6 +437,36 @@ add_custom_target(${GTSAM_PYTHON_INSTALL
          WORKING_DIRECTORY ${GTSAM_PYTHON_BUILD_DIRECTORY}
          VERBATIM)
  
@@ -183372,6 +183422,10 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +Assigning `snapshot = values` only creates another reference to the same
 +borrowed object. The [MATLAB guide](../matlab/README.md#matlab-customfactor-user-guide)
 +describes the same contract for MATLAB callbacks.
+--- gtsam-no-tbb-4.3.0.orig/python/MANIFEST.in
++++ /dev/null
+@@ -1 +0,0 @@
+-recursive-include gtsam/Data *
 --- gtsam-no-tbb-4.3.0.orig/python/README.md
 +++ gtsam-no-tbb-4.3.0/python/README.md
 @@ -8,10 +8,11 @@ For instructions on updating the version
@@ -183402,6 +183456,45 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
    ```
    If you do not have TBB installed, you should also provide the argument `-DGTSAM_WITH_TBB=OFF`.
  - Build GTSAM and the wrapper with `make` (or `ninja` if you use `-GNinja`).
+--- /dev/null
++++ gtsam-no-tbb-4.3.0/python/generate_data_manifest.py
+@@ -0,0 +1,36 @@
++#!/usr/bin/env python3
++"""Generate data_manifest.json for on-demand example data downloads."""
++
++import hashlib
++import json
++from pathlib import Path
++import subprocess
++import sys
++
++def main(data_dir: Path, output: Path, repo_root: Path) -> None:
++  try:
++    ref = subprocess.check_output(
++        ["git", "-C", str(repo_root), "rev-parse", "HEAD"], text=True
++    ).strip() or "develop"
++  except (OSError, subprocess.CalledProcessError):
++    ref = "develop"
++
++  files = {}
++  for path in sorted(data_dir.rglob("*")):
++    if path.is_file():
++      files[path.relative_to(data_dir).as_posix()] = hashlib.sha256(
++          path.read_bytes()
++      ).hexdigest()
++
++  manifest = {
++      "base_url": (
++          f"https://raw.githubusercontent.com/borglab/gtsam/{ref}/examples/Data"
++      ),
++      "files": files,
++  }
++  output.parent.mkdir(parents=True, exist_ok=True)
++  output.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
++
++
++if __name__ == "__main__":
++  main(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]))
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/python/gtsam/errors_pybind.h
 @@ -0,0 +1,18 @@
@@ -241534,6 +241627,21 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
      def test_committed_datasets_are_reproducible(self):
          """Committed g2o files match deterministic generator output."""
          datasets = (
+@@ -123,13 +174,7 @@ class TestLandmarkLocalizationDataset(un
+                 dataset.write_g2o(
+                     str(generated), dataset.perturbed_measurements()
+                 )
+-                test_file = Path(__file__).resolve()
+-                package_data = test_file.parents[1] / "Data" / name
+-                committed = (
+-                    package_data
+-                    if package_data.is_file()
+-                    else test_file.parents[3] / "examples" / "Data" / name
+-                )
++                committed = Path(gtsam.findExampleDataFile(name))
+                 self.assertEqual(generated.read_text(), committed.read_text())
+ 
+ 
 --- /dev/null
 +++ gtsam-no-tbb-4.3.0/python/gtsam/tests/test_Lattice.py
 @@ -0,0 +1,107 @@
@@ -243712,6 +243820,108 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +
  if __name__ == "__main__":
      unittest.main()
+--- /dev/null
++++ gtsam-no-tbb-4.3.0/python/gtsam/tests/test_example_data_download.py
+@@ -0,0 +1,99 @@
++"""Unit tests for on-demand example data lookup and download."""
++
++import hashlib
++import io
++import json
++import os
++from pathlib import Path
++from tempfile import TemporaryDirectory
++import unittest
++from unittest.mock import patch
++
++from gtsam.utils import _fetch_from_manifest, _resolve_manifest_target
++
++
++def _sha256(data: bytes) -> str:
++    return hashlib.sha256(data).hexdigest()
++
++
++class _FakeResponse(io.BytesIO):
++    def __enter__(self):
++        return self
++
++    def __exit__(self, *args):
++        self.close()
++        return False
++
++
++class TestExampleDataDownload(unittest.TestCase):
++    def _write_manifest(self, pkg: Path, files: dict):
++        manifest = {"base_url": "https://example.invalid/Data", "files": files}
++        (pkg / "data_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
++
++    def test_resolve_targets(self):
++        files = {
++            "pose3example-grid.txt": "a",
++            "legged_staircase/contacts.csv": "b",
++            "legged_staircase/metadata.csv": "c",
++            "Balbianello/a.jpg": "d",
++        }
++        self.assertEqual(
++            _resolve_manifest_target("pose3example-grid", files),
++            ("pose3example-grid.txt", ["pose3example-grid.txt"]),
++        )
++        self.assertEqual(
++            _resolve_manifest_target("legged_staircase/metadata.csv", files),
++            ("legged_staircase/metadata.csv", ["legged_staircase/contacts.csv", "legged_staircase/metadata.csv"]),
++        )
++        self.assertEqual(
++            _resolve_manifest_target("Balbianello", files),
++            ("Balbianello", ["Balbianello/a.jpg"]),
++        )
++        self.assertEqual(_resolve_manifest_target("../secret.txt", files), (None, []))
++
++    def test_download_verify_and_cache(self):
++        payloads = {"sub/meta.csv": b"meta\n", "sub/imu.csv": b"imu\n"}
++        files = {k: _sha256(v) for k, v in payloads.items()}
++        calls = []
++
++        def fake_urlopen(url):
++            calls.append(url)
++            rel = url.split("/Data/")[1]
++            return _FakeResponse(payloads[rel])
++
++        with TemporaryDirectory() as tmp:
++            pkg, cache = Path(tmp) / "pkg", Path(tmp) / "cache"
++            pkg.mkdir()
++            self._write_manifest(pkg, files)
++            env = {"GTSAM_DATA_DIR": str(cache), "GTSAM_DATA_OFFLINE": ""}
++            with patch.dict(os.environ, env), patch("gtsam.utils.urlopen", side_effect=fake_urlopen):
++                path = Path(_fetch_from_manifest("sub/meta.csv", pkg))
++                self.assertEqual(path.read_bytes(), payloads["sub/meta.csv"])
++                self.assertEqual((cache / "sub/imu.csv").read_bytes(), payloads["sub/imu.csv"])
++                self.assertEqual(len(calls), 2)
++                self.assertEqual(_fetch_from_manifest("sub/meta.csv", pkg), str(path))
++                self.assertEqual(len(calls), 2)
++
++    def test_mismatch_and_offline(self):
++        with TemporaryDirectory() as tmp:
++            pkg, cache = Path(tmp) / "pkg", Path(tmp) / "cache"
++            pkg.mkdir()
++            self._write_manifest(pkg, {"bad.txt": _sha256(b"expected")})
++            with patch.dict(os.environ, {"GTSAM_DATA_DIR": str(cache), "GTSAM_DATA_OFFLINE": ""}), patch(
++                "gtsam.utils.urlopen", side_effect=lambda _: _FakeResponse(b"bad")
++            ):
++                with self.assertRaises(ValueError):
++                    _fetch_from_manifest("bad.txt", pkg)
++            self.assertFalse((cache / "bad.txt").exists())
++            self.assertEqual(list(cache.glob("*.part")), [])
++
++            with patch.dict(os.environ, {"GTSAM_DATA_DIR": str(cache), "GTSAM_DATA_OFFLINE": "1"}), patch(
++                "gtsam.utils.urlopen"
++            ) as mock_open:
++                with self.assertRaises(FileNotFoundError):
++                    _fetch_from_manifest("bad.txt", pkg)
++                mock_open.assert_not_called()
++
++
++if __name__ == "__main__":
++    unittest.main()
 --- gtsam-no-tbb-4.3.0.orig/python/gtsam/tests/test_numerical_derivative.py
 +++ gtsam-no-tbb-4.3.0/python/gtsam/tests/test_numerical_derivative.py
 @@ -11,10 +11,16 @@ Author: Frank Dellaert & Joel Truher
@@ -245211,6 +245421,126 @@ Reviewed-By: <name and email of someone who approved/reviewed the patch>
 +
 +    # Generate poses
 +    return createPoses(init, delta, num_cameras)
+--- gtsam-no-tbb-4.3.0.orig/python/gtsam/utils/__init__.py
++++ gtsam-no-tbb-4.3.0/python/gtsam/utils/__init__.py
+@@ -1,9 +1,95 @@
+-from pathlib import Path
++import hashlib
++import json
++import os
++from pathlib import Path, PurePosixPath
++import sys
++import tempfile
++from urllib.error import URLError
++from urllib.parse import quote
++from urllib.request import urlopen
++
++_DATA_EXTENSIONS = ("", ".graph", ".txt", ".out", ".xml", ".g2o")
++
++
++def _example_data_cache_dir() -> Path:
++    if override := os.environ.get("GTSAM_DATA_DIR"):
++        return Path(override).expanduser()
++    if os.name == "nt":
++        return Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "gtsam" / "data"
++    if sys.platform == "darwin":
++        return Path.home() / "Library" / "Caches" / "gtsam" / "data"
++    return Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "gtsam" / "data"
++
++
++def _resolve_manifest_target(name: str, files: dict):
++    posix = PurePosixPath(name.replace("\\", "/"))
++    if posix.is_absolute() or ".." in posix.parts:
++        return None, []
++    normalized = posix.as_posix().rstrip("/")
++    if not normalized or normalized == ".":
++        return None, []
++
++    for ext in _DATA_EXTENSIONS:
++        candidate = normalized + ext
++        if candidate in files:
++            parent = PurePosixPath(candidate).parent.as_posix()
++            if parent != ".":
++                return candidate, sorted(k for k in files if k.startswith(parent + "/"))
++            return candidate, [candidate]
++
++    dir_files = sorted(k for k in files if k.startswith(normalized + "/"))
++    return (normalized, dir_files) if dir_files else (None, [])
++
++
++def _fetch_from_manifest(name: str, package_path: Path):
++    manifest_path = package_path / "data_manifest.json"
++    if not manifest_path.is_file():
++        return None
++    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
++    files = manifest.get("files", {})
++    target_rel, needed = _resolve_manifest_target(name, files)
++    if target_rel is None:
++        return None
++
++    base_url = manifest["base_url"].rstrip("/")
++    cache_root = _example_data_cache_dir()
++    offline = os.environ.get("GTSAM_DATA_OFFLINE", "").strip().lower() in ("1", "true", "yes")
++
++    for rel_path in needed:
++        dest = cache_root / rel_path
++        expected = files[rel_path]
++        if dest.is_file() and hashlib.sha256(dest.read_bytes()).hexdigest() == expected:
++            continue
++        if offline:
++            raise FileNotFoundError(
++                f"Example data '{name}' is not cached at '{dest}' and GTSAM_DATA_OFFLINE is enabled."
++            )
++        url = f"{base_url}/{quote(rel_path, safe='/')}"
++        dest.parent.mkdir(parents=True, exist_ok=True)
++        tmp_path = None
++        try:
++            with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False, suffix=".part") as tmp:
++                tmp_path = Path(tmp.name)
++                with urlopen(url) as response:
++                    data = response.read()
++                actual = hashlib.sha256(data).hexdigest()
++                if actual != expected:
++                    raise ValueError(f"SHA-256 mismatch for {url}: expected {expected}, got {actual}")
++                tmp.write(data)
++            os.replace(tmp_path, dest)
++            tmp_path = None
++        except URLError as error:
++            raise FileNotFoundError(f"Failed to download '{rel_path}' from {url}: {error}") from error
++        finally:
++            if tmp_path is not None and tmp_path.exists():
++                tmp_path.unlink()
++
++    return str(cache_root / target_rel)
+ 
+ 
+ def findExampleDataFile(name):
+     """
+-    Find the example data file specified by `name`.
++    Find the example data file specified by `name`, downloading it if needed.
+     """
+     # This is okay since gtsam will already be loaded
+     # before this function is accessed. Thus no effect.
+@@ -30,7 +116,7 @@ def findExampleDataFile(name):
+         if root not in unique_roots:
+             unique_roots.append(root)
+ 
+-    extensions = ("", ".graph", ".txt", ".out", ".xml", ".g2o")
++    extensions = _DATA_EXTENSIONS
+     for root in unique_roots:
+         for ext in extensions:
+             candidate = root / (name + ext)
+@@ -44,6 +130,10 @@ def findExampleDataFile(name):
+                     if candidate.name == name + ext:
+                         return str(candidate)
+ 
++    fetched = _fetch_from_manifest(name, package_path)
++    if fetched is not None:
++        return fetched
++
+     raise FileNotFoundError(
+         f"Could not find example data file '{name}' under any known GTSAM example data root."
+     )
 --- gtsam-no-tbb-4.3.0.orig/python/gtsam/utils/numerical_derivative.py
 +++ gtsam-no-tbb-4.3.0/python/gtsam/utils/numerical_derivative.py
 @@ -31,19 +31,25 @@ X6 = TypeVar("X6")
