@@ -1,10 +1,34 @@
-gtsam-no-tbb (4.3.0-0ubuntu16~165.gbp1def6b) UNRELEASED; urgency=medium
+gtsam-no-tbb (4.3.0-0ubuntu16~166.gbpb2cbe1) UNRELEASED; urgency=medium
 
+  ** SNAPSHOT build @b2cbe1321eaeb9d9835405d22b643cd5f14beaf4 **
+
+  [ Borglab Builder ]
   ** SNAPSHOT build @1def6b88462674c44c6b548231b252482cb2eab8 **
 
   * modified changelog for distro resolute
+  * commit of final snapshot version number update
 
- -- Borglab Builder <borglab.launchpad@gmail.com>  Thu, 17 Dec 2026 13:49:28 +0000
+  [ Frank Dellaert ]
+  * Store only active matrix views in QR conditionals
+  * Refactor GNSS factors to concrete models, unified batching, and clock elimination
+  * Refine GNSS factor hierarchy, serialization, and robust weighting
+  * Align GNSS factor documentation with navigation tables
+  * Compare GNC and Huber ambiguity links in GNSS odometry
+  * Derive all GNSS factors directly from NoiseModelFactor
+  * Remove GNSS evaluateError shims and scalar-only fast paths
+  * Update GNSS wrappers, tests, docs, and notebooks for NoiseModelFactor
+  * Simplify GNSS public API to uniform empty-constructor + add() pattern
+  * Simplify ScalarNoiseAndAppend test to satisfy clang-tidy cognitive complexity
+  * Simplify GNSS internal factor hierarchy and move equals() onto models
+  * Replace Observation with internal gnss::Epoch and GnssEpoch.h
+  * Clean up GNSS internal policies, assemble(), and GnssEpoch.cpp
+  * Update test_AmbiguityGraph.py to use batched double-difference GNSS factors
+  * Ignore downloaded GNSS example data in .gitignore
+  * Avoid GCC 11 aggregate .rodata codegen bug in testPseudorangeFactor
+  * Address PR #3030 review feedback on GNSS batch edge cases and wrappers
+  * Add doc comments above new GNSS unit tests
+
+ -- Borglab Builder <borglab.launchpad@gmail.com>  Sun, 20 Dec 2026 03:13:04 +0000
 
 gtsam-no-tbb (4.3.0-0ubuntu16~164.gbp01c0e0) resolute; urgency=medium
 
